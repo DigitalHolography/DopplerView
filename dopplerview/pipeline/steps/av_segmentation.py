@@ -20,10 +20,7 @@ class RetinalAVSegmentationStep(BaseStep):
     def deep_segmentation(self, ctx):
         model = ctx.get_current_model_for_task(self.name)
 
-        input = model.prepare_input(ctx)
-
-        mask = model.predict(input)
-        mask = np.squeeze(mask)  # Remove channel dimension if present
+        mask = model.predict_from_context(ctx)
 
         if model.spec.output_activation == "argmax":
             return np.where((mask==1) | (mask==3), 1, 0), np.where((mask==2) | (mask==3), 1, 0)
@@ -39,7 +36,7 @@ class RetinalAVSegmentationStep(BaseStep):
             self.logger.warning("    - Optic disc center not available. Skipping mask cleaning.")
             return raw_mask
         
-        width, height = raw_mask.shape
+        height, width = raw_mask.shape
         optic_disc_center = (optic_disc_center[0] / width, optic_disc_center[1] / height)
 
         params = ctx.dopplerview_config["Mask"]
@@ -138,6 +135,11 @@ class ChoroidalAVSegmentationStep(BaseStep):
 
         corr_M0 = ctx.require("correlation_M0")
         corr_HF = ctx.require("correlation_HF_M0_ff")
+
+        # Missing HF evidence cannot distinguish aliased arteries from veins.
+        if corr_HF is None or not np.isfinite(corr_HF).any():
+            raise ValueError("Choroidal A/V segmentation requires a usable HF band: "
+                             "correlation_HF_M0_ff has no finite values. Check the HD frequency bands.")
 
         retinal_artery_mask = self.get_retinal_artery_mask(ctx)
         retinal_vein_mask = self.get_retinal_vein_mask(ctx)
