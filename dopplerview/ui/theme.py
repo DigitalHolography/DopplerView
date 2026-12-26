@@ -105,7 +105,7 @@ class ThemeMixin:
         style.configure("Log.TFrame", borderwidth=1, relief="solid")
         style.configure("Step.TCheckbutton", foreground="white", padding=(4, 2))
         style.configure("Failed.Step.TCheckbutton", foreground=self._error_color, padding=(4, 2))
-        style.configure("Running.Step.TCheckbutton", foreground="yellow", padding=(4, 2))
+        style.configure("Running.Step.TCheckbutton", foreground="orange", padding=(4, 2))
         style.configure("Done.Step.TCheckbutton", foreground=self._success_color, padding=(4, 2))
         style.configure("Inactive.Step.TCheckbutton", foreground="white", padding=(4, 2))
 
