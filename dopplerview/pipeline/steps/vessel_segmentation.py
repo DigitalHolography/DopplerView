@@ -38,9 +38,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
 
     def deep_segmentation(self, ctx):
         model = ctx.get_current_model_for_task(self.name)
-        input = model.prepare_input(ctx)
-
-        logits = np.squeeze(model.predict(input)[0])
+        logits = model.predict_from_context(ctx)
         mask = logits > 0.5
 
         ctx.set("vessel_segmentation_logits", logits)
@@ -52,7 +50,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
         if optic_disc_center is None:
             self.logger.warning("    - Optic disc center not available. Skipping mask cleaning.")
             return raw_mask
-        width, height = raw_mask.shape
+        height, width = raw_mask.shape
         optic_disc_center = (optic_disc_center[0] / width, optic_disc_center[1] / height)
 
         params = ctx.dopplerview_config["Mask"]
