@@ -71,3 +71,11 @@ def test_clustering_masks_map_cluster_rows_to_actual_branch_ids(monkeypatch):
     artery, vein, labels, _ = pulse_analysis.compute_pre_masks_by_clustering(
         signals,
         labeled_vessels,
+        sampling_frequency=40,
+    )
+
+    assert np.array_equal(artery, labeled_vessels == 2)
+    assert np.array_equal(vein, labeled_vessels == 5)
+    assert np.array_equal(labels, [0, 1])
+
+
