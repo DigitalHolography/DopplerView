@@ -7,6 +7,21 @@ import pytest
 from dopplerview.pipeline.pipeline import Pipeline
 
 
+def test_cli_partial_and_failure_precedence(capsys):
+    from dopplerview.cli import report_batch
+
+    results = [{"input": "one", "status": "success"}]
+    assert report_batch(results) == 0
+    results.append({"input": "two", "status": "partial", "error": "bad: broken",
+                    "steps": {"child": {"status": "blocked", "blocked_by": ["bad"]}}})
+    assert report_batch(results) == 2
+    captured = capsys.readouterr()
+    assert "child blocked by bad" in captured.out
+    assert "bad: broken" in captured.err
+    results.append({"input": "three", "status": "failed"})
+    assert report_batch(results) == 1
+
+
 class BatchContext:
     def __init__(self, inputs):
         self.input_list = list(inputs)
@@ -45,6 +60,23 @@ def test_batch_processes_inputs_in_order_and_reports_success():
     assert [result["status"] for result in results] == ["success", "success"]
     assert events[0] == ("batch_start", (2,))
     assert events[-1][0] == "batch_done"
+
+
+def test_batch_reports_partial_then_success_on_same_input():
+    pipeline = make_batch_pipeline(["same", "same"])
+    reports = iter([
+        {"status": "partial", "steps": {"bad": {"status": "failed", "error": "broken"}}},
+        {"status": "success", "steps": {"bad": {"status": "succeeded"}}},
+    ])
+
+    def run(targets, callback):
+        pipeline.ctx.run_report = next(reports)
+
+    pipeline.run = run
+    results = pipeline.run_batch()
+    assert [r["status"] for r in results] == ["partial", "success"]
+    assert results[0]["error"] == "bad: broken"
+    assert results[1]["error"] is None
 
 
 def test_batch_continues_after_one_input_fails():
