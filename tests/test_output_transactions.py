@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 import h5py
+import json
 import numpy as np
 import pytest
 
-from dopplerview.pipeline.pipeline import Context
+from dopplerview.pipeline.pipeline import Context, recording_status
+
+
+def test_only_requested_results_count():
+    steps = {"input": {"status": "succeeded"}, "a": {"status": "failed"},
+             "b": {"status": "blocked"}, "c": {"status": "cached"}}
+    assert recording_status(steps, ["a", "b"]) == "failed"
+    assert recording_status(steps, ["a", "b", "c"]) == "partial"
+    assert recording_status(steps, ["c"]) == "success"
 
 
 class DopplerViewFolderDouble:
@@ -20,6 +29,40 @@ class DopplerViewFolderDouble:
 def read_value(path):
     with h5py.File(path, "r") as h5:
         return h5["value"][()]
+
+
+def test_partial_then_complete_same_path(bare_output_manager_factory, tmp_path):
+    manager = bare_output_manager_factory()
+    path = tmp_path / "measure_DV.h5"
+    manager.set_DV_folder(DopplerViewFolderDouble(path))
+    manager.cache_path = tmp_path / "cache.h5"
+    with h5py.File(manager.cache_path, "w") as cache:
+        for name in ("bad", "child", "good"):
+            cache["metadata/step_hashes/" + name] = "old"
+
+    ctx = Context.__new__(Context)
+    ctx.output_manager = manager
+    for status in ("success", "partial", "partial", "success"):
+        manager.begin_run()
+        steps = {"good": {"status": "cached"}}
+        with h5py.File(manager.h5_path, "a") as out:
+            out["good"] = 42
+            if status == "partial":
+                steps["bad"] = {"status": "failed", "error": "broken"}
+                steps["child"] = {"status": "blocked", "blocked_by": ["bad"]}
+            else:
+                out["child"] = 7
+                steps.update(bad={"status": "succeeded"}, child={"status": "succeeded"})
+        ctx.run_report = {"status": status, "steps": steps}
+        ctx.finish_output_manager(True)
+        with h5py.File(path) as out:
+            assert out.attrs["run_status"] == status
+            assert json.loads(out["metadata/run_report"][()]) == ctx.run_report
+            assert ("child" in out) == (status == "success")
+            assert out["good"][()] == 42
+    with h5py.File(manager.cache_path) as cache:
+        assert list(cache["metadata/step_hashes"]) == ["good"]
+    assert set(tmp_path.iterdir()) == {path, manager.cache_path}
 
 
 def test_setting_folder_does_not_truncate_previous_result(

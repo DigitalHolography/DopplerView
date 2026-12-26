@@ -42,7 +42,7 @@ class OutputManager:
 
         self.renderers = {
             "image": output_renderer.ImageRenderer(),
-            "mask": output_renderer.ImageRenderer(),
+            "mask": output_renderer.MaskRenderer(),
             "signal": output_renderer.SignalRenderer(),
             "video": output_renderer.VideoRenderer(),
             "optic_disc": output_renderer.OpticDiscRenderer(),
@@ -210,9 +210,10 @@ class OutputManager:
         """Write the Holodoppler and DopplerView versions to the output H5 file."""
         with h5py.File(input_h5_path, "r") as input_h5:
             if "HD_version" not in input_h5:
-                raise KeyError(f"HD_version not found in Holodoppler H5 file: {input_h5_path}")
-
-            hd_version = input_h5["HD_version"][()]
+                self.logger.warning(f"HD_version not found in Holodoppler H5 file: {input_h5_path}")
+                hd_version = "unknown"
+            else:
+                hd_version = input_h5["HD_version"][()]
             if isinstance(hd_version, bytes):
                 hd_version = hd_version.decode("utf-8")
             else:
@@ -276,6 +277,24 @@ class OutputManager:
         self.h5_path = self.temporary_h5_path
         with h5py.File(self.h5_path, "w"):
             pass
+
+    def write_run_report(self, report):
+        """Finalize the report after both writer threads have stopped."""
+        import json
+
+        with h5py.File(self.temporary_h5_path, "a") as h5:
+            h5.attrs["run_status"] = report["status"]
+            h5.require_group("metadata").create_dataset(
+                "run_report", data=json.dumps(report), dtype=h5py.string_dtype()
+            )
+
+        # A previous successful attempt may still have matching disk hashes.
+        if self.cache_path and self.cache_path.exists():
+            with h5py.File(self.cache_path, "a") as cache:
+                hashes = cache.get("metadata/step_hashes")
+                for name, outcome in report["steps"].items():
+                    if outcome["status"] in ("failed", "blocked") and hashes is not None and name in hashes:
+                        del hashes[name]
 
     def commit_run(self):
         """Atomically publish the completed temporary H5 result."""
@@ -499,7 +518,7 @@ class OutputManager:
         plt.close()
 
 
-    def save_optic_disc_detections(self, step_name, filename, boxes, scale_x, scale_y, ctx):
+    def save_optic_disc_detections(self, step_name, filename, boxes, ctx):
         if not self.output_enabled:
             return
         # Image on which to draw
@@ -514,26 +533,26 @@ class OutputManager:
         else:
             vis = img.copy()
 
-        candidates = boxes[0, :4, :].T.tolist()
-        scores = boxes[0, 4, :].tolist()
-        nb_boxes = min(len(candidates), 10)  # Limit to first 20 boxes for visualization
-        sorted_scores = sorted(scores, reverse=True)
-        score_treshold = sorted_scores[nb_boxes]
+        # OpenCV expects the top-left corner instead of the YOLO center.
+        candidates = boxes[:, :4].copy()
+        candidates[:, :2] -= candidates[:, 2:] / 2
+        scores = boxes[:, 4].tolist()
         indices = cv2.dnn.NMSBoxes(
-            bboxes=candidates,
+            bboxes=candidates.tolist(),
             scores=scores,
-            score_threshold=score_treshold,
+            score_threshold=0.0,
             nms_threshold=0.4,
+            top_k=10,
         )
 
         for j in indices:
             x, y, w_box, h_box = candidates[j]
             score = scores[j]
 
-            x1 = int(round(x * scale_x))
-            y1 = int(round(y * scale_y))
-            x2 = int(round((x + w_box) * scale_x))
-            y2 = int(round((y + h_box) * scale_y))
+            x1 = int(round(x))
+            y1 = int(round(y))
+            x2 = int(round(x + w_box))
+            y2 = int(round(y + h_box))
 
             cv2.rectangle(vis, (x1, y1), (x2, y2), (0, 255, 0), 2)
             cv2.putText(
@@ -548,16 +567,12 @@ class OutputManager:
             )
 
         # Highlight the selected box
-        best = boxes[:, :, np.argmax(boxes[:, 4, :])].flatten()
-        xc = best[0] * scale_x
-        yc = best[1] * scale_y
-        bw = best[2] * scale_x
-        bh = best[3] * scale_y
+        x, y, bw, bh = candidates[np.argmax(scores)]
 
         cv2.rectangle(
             vis,
-            (int(xc), int(yc)),
-            (int(xc + bw), int(yc + bh)),
+            (int(x), int(y)),
+            (int(x + bw), int(y + bh)),
             (255, 255, 0),   # cyan
             3,
         )
