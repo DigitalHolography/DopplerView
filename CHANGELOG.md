@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.8.2
+* Continue running independent DAG steps after a failure
+* Add raw vessel and choroidal vessel masks to the available outputs
+* Fall back to the systolic gradient method if pre-mask clustering fails
+* Fix pulse analysis errors: handle missing peaks, empty masks, constant signals and short recordings
+* Prevent unstable HF/LF ratios when low-frequency values are close to zero
+* Handle inputs with dimensions other than 512x512
+
+## 1.8.1
+* Add new eye laterality classification model
+
 ## 1.8.0
 * Introduce a shared model executor following an execution policy, to ensure that parallelization libraries (OpenCV, scipy), models and concurrent DAG steps don't over-use threads
 * Ensure DAG determinism

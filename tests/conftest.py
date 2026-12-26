@@ -33,6 +33,12 @@ class FakeContext:
         self.metadata = {"step_hashes": {}, "artifact_fingerprints": {}}
         self.output_manager = RecordingOutputManager()
 
+    def discard_step(self, name, keys):
+        self.metadata["step_hashes"].pop(name, None)
+        for key in keys:
+            self.values.pop(key, None)
+            self.metadata["artifact_fingerprints"].pop(key, None)
+
     def get(self, key):
         return self.values.get(key)
 
@@ -87,3 +93,4 @@ def bare_output_manager_factory():
         return manager
 
     return factory
+

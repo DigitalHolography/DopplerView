@@ -20,10 +20,7 @@ class RetinalAVSegmentationStep(BaseStep):
     def deep_segmentation(self, ctx):
         model = ctx.get_current_model_for_task(self.name)
 
-        input = model.prepare_input(ctx)
-
-        mask = model.predict(input)
-        mask = np.squeeze(mask)  # Remove channel dimension if present
+        mask = model.predict_from_context(ctx)
 
         if model.spec.output_activation == "argmax":
             return np.where((mask==1) | (mask==3), 1, 0), np.where((mask==2) | (mask==3), 1, 0)
@@ -39,7 +36,7 @@ class RetinalAVSegmentationStep(BaseStep):
             self.logger.warning("    - Optic disc center not available. Skipping mask cleaning.")
             return raw_mask
         
-        width, height = raw_mask.shape
+        height, width = raw_mask.shape
         optic_disc_center = (optic_disc_center[0] / width, optic_disc_center[1] / height)
 
         params = ctx.dopplerview_config["Mask"]
@@ -139,6 +136,11 @@ class ChoroidalAVSegmentationStep(BaseStep):
         corr_M0 = ctx.require("correlation_M0")
         corr_HF = ctx.require("correlation_HF_M0_ff")
 
+        # Missing HF evidence cannot distinguish aliased arteries from veins.
+        if corr_HF is None or not np.isfinite(corr_HF).any():
+            raise ValueError("Choroidal A/V segmentation requires a usable HF band: "
+                             "correlation_HF_M0_ff has no finite values. Check the HD frequency bands.")
+
         retinal_artery_mask = self.get_retinal_artery_mask(ctx)
         retinal_vein_mask = self.get_retinal_vein_mask(ctx)
         retinal_vessel_mask = dilation(retinal_artery_mask | retinal_vein_mask)
@@ -166,8 +168,6 @@ class ChoroidalAVSegmentationStep(BaseStep):
         arteries = process_masks.remove_small_vessels(label(arteries), min_size=10) > 0
         choroidal_artery_mask = arteries & ~retinal_vessel_mask  # Remove retinal vessels
 
-        ctx.output_manager.save_overlay(self.name, "overlay", ctx.require("M0_ff_image_cleaned"), [choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask], colors=[(0, 0, 255), (255, 0, 0), (0, 255, 0)])
-
         return choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask
     
     def run(self, ctx):
@@ -178,6 +178,8 @@ class ChoroidalAVSegmentationStep(BaseStep):
         ctx.set("choroidal_artery_mask", choroidal_artery_mask)
         ctx.set("choroidal_vein_mask", choroidal_vein_mask)
         ctx.set("choroidal_aliased_artery_mask", choroidal_aliased_artery_mask)
+
+        ctx.output_manager.save_overlay(self.name, "overlay", ctx.require("M0_ff_image_cleaned"), [choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask], colors=[(0, 0, 255), (255, 0, 0), (0, 255, 0)])
 
         choroidal_artery_mask_clean = self.clean_vessel_mask(choroidal_artery_mask, ctx)
         choroidal_vein_mask_clean = self.clean_vessel_mask(choroidal_vein_mask, ctx)

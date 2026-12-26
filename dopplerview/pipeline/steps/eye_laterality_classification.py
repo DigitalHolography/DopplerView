@@ -18,8 +18,7 @@ class EyeLateralityClassificationStep(BaseStep):
     def classify(self, ctx):
         model = ctx.get_current_model_for_task(self.name)
 
-        input = model.prepare_input(ctx)
-        output = np.squeeze(model.predict(input))
+        output = model.predict_from_context(ctx)
         pred = np.argmax(output)
         confidence = output[pred]
 

@@ -19,7 +19,7 @@ class BaseModelWrapper(ABC):
         self.spec = spec
         self.model_path = str(model_path)
 
-    def predict(self, image: np.ndarray) -> np.ndarray:
+    def predict(self, image: np.ndarray, *, recording_shape=None) -> np.ndarray:
         total_started = time.perf_counter()
         memory_started = process_snapshot()
         preprocess_started = time.perf_counter()
@@ -29,7 +29,10 @@ class BaseModelWrapper(ABC):
         y = self._forward(x)
         inference_s = time.perf_counter() - inference_started
         postprocess_started = time.perf_counter()
-        y = self._postprocess(y)
+        if recording_shape is None:
+            y = self._postprocess(y)
+        else:
+            y = self._restore_prediction(y, recording_shape)
         postprocess_s = time.perf_counter() - postprocess_started
         memory_finished = process_snapshot()
         emit_metric(
@@ -63,13 +66,53 @@ class BaseModelWrapper(ABC):
         return "unknown"
     
     def prepare_input(self, ctx):
-        channels = []
-        for ch_name in self.spec.input_channels:
-            ch = ctx.require(ch_name)
-            if ch.shape != tuple(self.spec.input_shape):
-                ch = cv2.resize(ch, tuple(self.spec.input_shape))
-            channels.append(ch)
-        return np.stack(channels, axis=0)
+        return self._prepare_input(ctx)[0]
+
+    def _prepare_input(self, ctx):
+        channels = [ctx.require(key) for key in self.spec.input_channels]
+        shape = channels[0].shape
+        if len(shape) != 2 or any(channel.shape != shape for channel in channels):
+            raise ValueError(f"{self.spec.name}: expected aligned 2D channels, got {[c.shape for c in channels]}")
+        if self.spec.input_shape and shape != tuple(self.spec.input_shape):
+            height, width = self.spec.input_shape
+            channels = [cv2.resize(channel, (width, height)) for channel in channels]
+        return np.stack(channels), shape
+
+    def predict_from_context(self, ctx):
+        """Keep recording dimensions local to this inference call."""
+        image, shape = self._prepare_input(ctx)
+        return self.predict(image, recording_shape=shape)
+
+    def _restore_prediction(self, output, shape):
+        task = self.spec.task
+        if task == "eye_laterality_classification":
+            return output.reshape(-1)
+
+        if task in ("optic_disc_detection", "optic_disc_segmentation"):
+            # Both YOLO models emit center x, center y, width, height, confidence.
+            boxes = output[0].T.copy()
+            h, w = self.spec.output_shape
+            boxes[:, :4] *= [shape[1] / w, shape[0] / h] * 2
+            return boxes
+
+        if task not in ("retinal_vessel_segmentation", "retinal_artery_vein_segmentation"):
+            return self._postprocess(output)
+
+        if output.ndim not in (3, 4) or output.shape[0] != 1:
+            raise ValueError(f"Expected a single segmentation prediction, got {output.shape}")
+        maps = output[0]
+        if maps.ndim == 2:
+            maps = maps[None]
+        # Resize continuous scores before choosing a class or thresholding.
+        argmax = self.spec.output_activation == "argmax"
+        if not argmax:
+            maps = self._postprocess(maps[None])[0]
+        if maps.shape[1:] != shape:
+            maps = np.stack([cv2.resize(channel, shape[::-1], interpolation=cv2.INTER_LINEAR)
+                             for channel in maps])
+        if argmax:
+            return np.argmax(maps, axis=0)
+        return maps[0] if len(maps) == 1 else maps
     
     def _preprocess_channel(self, channel):
         if self.spec.input_norm == "zscore":
