@@ -277,6 +277,24 @@ class OutputManager:
         with h5py.File(self.h5_path, "w"):
             pass
 
+    def write_run_report(self, report):
+        """Finalize the report after both writer threads have stopped."""
+        import json
+
+        with h5py.File(self.temporary_h5_path, "a") as h5:
+            h5.attrs["run_status"] = report["status"]
+            h5.require_group("metadata").create_dataset(
+                "run_report", data=json.dumps(report), dtype=h5py.string_dtype()
+            )
+
+        # A previous successful attempt may still have matching disk hashes.
+        if self.cache_path and self.cache_path.exists():
+            with h5py.File(self.cache_path, "a") as cache:
+                hashes = cache.get("metadata/step_hashes")
+                for name, outcome in report["steps"].items():
+                    if outcome["status"] in ("failed", "blocked") and hashes is not None and name in hashes:
+                        del hashes[name]
+
     def commit_run(self):
         """Atomically publish the completed temporary H5 result."""
         if self.running:
