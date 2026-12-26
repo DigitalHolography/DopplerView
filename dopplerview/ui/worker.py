@@ -189,7 +189,11 @@ def pipeline_process_worker(command_queue, queue_out):
 
                 if event == "step_done" and args:
                     step_name = args[0]
-                    preview = build_step_preview(pipeline, step_name)
+                    try:
+                        preview = build_step_preview(pipeline, step_name)
+                    except Exception:
+                        logging.exception("Preview failed for %s", step_name)
+                        return
                     if preview is not None:
                         queue_out.put(("preview_image", (preview,)))
 

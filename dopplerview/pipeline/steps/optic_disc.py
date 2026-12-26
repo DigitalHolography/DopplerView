@@ -24,29 +24,17 @@ class OpticDiscSegmentationStep(BaseStep):
             self.logger.error(f"    - Error retrieving optic disc detection model: {e}.")
             raise
 
-        input = model.prepare_input(ctx)
-        boxes = model.predict(input)
-
-        target_h, target_w = ctx.get("M0_ff_image").shape
-        h, w = model.spec.output_shape
-        scale_x, scale_y = target_w / w, target_h / h
-
-        idx = np.argmax(boxes[:, 4, :])  # The confidence score is in the 5th column
-        bestbox = boxes[:, :, idx].flatten()
-
-        ctx.output_manager.save_optic_disc_detections(self.name, "optic_disc_detection", boxes, scale_x, scale_y, ctx)
+        boxes = model.predict_from_context(ctx)
+        bestbox = boxes[np.argmax(boxes[:, 4])]
+        ctx.output_manager.save_optic_disc_detections(self.name, "optic_disc_detection", boxes, ctx)
         
         # Keep detections above confidence threshold
-        if bestbox[4] < 0.3:
+        if bestbox[4] < 0.5:
             raise ValueError(
                 "No confident bounding box found."
             )
 
-        x_center = bestbox[0] * scale_x
-        y_center = bestbox[1] * scale_y
-        diameter_x = bestbox[2] * scale_x
-        diameter_y = bestbox[3] * scale_y
-
+        x_center, y_center, diameter_x, diameter_y = bestbox[:4]
         center = (int(x_center), int(y_center))
 
         self.logger.info(f"    - Optic disc center detected at: {center}")
@@ -75,18 +63,9 @@ class OpticDiscSegmentationStep(BaseStep):
         M0 = ctx.get("M0_ff_image")
         model = ctx.get_current_model_for_task(self.name)
 
-        input_tensor = model.prepare_input(ctx)
-        pred = model.predict(input_tensor)
-
-        predictions = np.squeeze(pred[0]).T
-        target_h, target_w = M0.shape
-        h, w = model.spec.output_shape
-
+        predictions = model.predict_from_context(ctx)
         scores = predictions[:, 4]
-        scale_x = target_w / w
-        scale_y = target_h / h
-
-        ctx.output_manager.save_optic_disc_detections(self.name, "optic_disc_segmentation", pred, scale_x, scale_y, ctx)
+        ctx.output_manager.save_optic_disc_detections(self.name, "optic_disc_segmentation", predictions, ctx)
 
         best_idx = np.argmax(scores)
 
@@ -96,13 +75,7 @@ class OpticDiscSegmentationStep(BaseStep):
                 "No confident detections found."
             )
 
-        best_box = predictions[best_idx, :4]
-
-
-        cx = best_box[0] * scale_x
-        cy = best_box[1] * scale_y
-        width = best_box[2] * scale_x
-        height = best_box[3] * scale_y
+        cx, cy, width, height = predictions[best_idx, :4]
 
         rx = width / 2
         ry = height / 2
@@ -113,7 +86,7 @@ class OpticDiscSegmentationStep(BaseStep):
             )
             raise ValueError("Optic disc segmentation: invalid ellipse dimensions.")
 
-        Y, X = np.indices((target_h, target_w))
+        Y, X = np.indices(M0.shape)
 
         optic_disk_mask = (
             ((X + 1 - cx) ** 2) / (rx ** 2)

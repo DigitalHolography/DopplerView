@@ -38,9 +38,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
 
     def deep_segmentation(self, ctx):
         model = ctx.get_current_model_for_task(self.name)
-        input = model.prepare_input(ctx)
-
-        logits = np.squeeze(model.predict(input)[0])
+        logits = model.predict_from_context(ctx)
         mask = logits > 0.5
 
         ctx.set("vessel_segmentation_logits", logits)
@@ -52,7 +50,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
         if optic_disc_center is None:
             self.logger.warning("    - Optic disc center not available. Skipping mask cleaning.")
             return raw_mask
-        width, height = raw_mask.shape
+        height, width = raw_mask.shape
         optic_disc_center = (optic_disc_center[0] / width, optic_disc_center[1] / height)
 
         params = ctx.dopplerview_config["Mask"]
@@ -100,7 +98,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
 class ChoroidalVesselSegmentationStep(VesselSegmentationStep):
     name = "choroidal_vessel_segmentation"
     requires = {"M0_ff_image", "retinal_vessel_mask"}
-    produces = {"choroidal_vessel_mask"}
+    produces = {"choroidal_vessel_mask", "choroidal_vessel_mask_raw", "vessel_mask_raw"}
 
     def _relevant_config(self, ctx):
         params = ctx.dopplerview_config["Mask"]
@@ -131,6 +129,8 @@ class ChoroidalVesselSegmentationStep(VesselSegmentationStep):
         vessel_mask = self.frangi_segmentation(ctx)
         retinal_vessel_mask = ctx.require("retinal_vessel_mask")
 
+        ctx.set("vessel_mask_raw", vessel_mask)
+
         choroidal_vessel_mask = vessel_mask & ~retinal_vessel_mask
         return choroidal_vessel_mask
     
@@ -141,4 +141,5 @@ class ChoroidalVesselSegmentationStep(VesselSegmentationStep):
         # ---- Postprocessing ----
         clean_mask = self.clean_vessel_mask(raw_mask, ctx)
 
+        ctx.set("choroidal_vessel_mask_raw", raw_mask)
         ctx.set("choroidal_vessel_mask", clean_mask)

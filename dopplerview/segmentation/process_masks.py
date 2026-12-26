@@ -336,6 +336,9 @@ def connect_components(mask, max_distance=5, executor=None):
     """
     labeled_mask = label(mask)
     props = regionprops(labeled_mask)
+    if not props:
+        # Reducing an empty list of components would return scalar False.
+        return np.zeros_like(mask, dtype=bool)
 
     # Create a distance map
     # distance_map = distance_transform_edt(~mask)

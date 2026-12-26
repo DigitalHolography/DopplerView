@@ -881,6 +881,8 @@ class MainWindow(ThemeMixin):
             style = "Done.Step.TCheckbutton"
         elif state == "running":
             style = "Running.Step.TCheckbutton"
+        elif state == "failed":
+            style = "Failed.Step.TCheckbutton"
         else:
             style = "Step.TCheckbutton"
         cb.configure(style=style)
@@ -1308,6 +1310,8 @@ class MainWindow(ThemeMixin):
                     self._handle_pipeline_log(data)
 
                 elif event == "pipeline_start":
+                    self._validated_steps.clear()
+                    self.update_step_display()
                     self.config_path.set(self.config_path.get())
 
                     i, total = data
@@ -1350,6 +1354,11 @@ class MainWindow(ThemeMixin):
                     self.progress_minimal["value"] = measure_ratio * 100 + step_ratio * 100 / input_count
                     self.update_step_color(step_name, "running")
 
+                elif event in ("step_failed", "step_blocked"):
+                    name = data[0]
+                    self._validated_steps.discard(name)
+                    self.update_step_color(name, "failed" if event == "step_failed" else "idle")
+
                 elif event == "step_done":
                     step_name, elapsed = data
                     self._validated_steps.add(step_name)
@@ -1373,18 +1382,18 @@ class MainWindow(ThemeMixin):
 
                     self.progress_batch["value"] = 100
                     self.progress_minimal["value"] = 100
-                    self.status_var.set("Finished")
+                    partial = sum(r["status"] == "partial" for r in results)
+                    failed_count = sum(r["status"] == "failed" for r in results)
+                    self.status_var.set(f"Finished · {partial} partial · {failed_count} failed")
 
                     self.btn_run.config(state="enabled")
                     self.btn_run_minimal.config(state="enabled")
 
-                    failed = [r for r in results if r["status"] == "failed"]
-
-                    if failed:
+                    if failed_count or partial:
                         tk.messagebox.showwarning(
                             "Batch finished with errors",
-                            f"{len(failed)} file(s) failed, "
-                            f"{len(results) - len(failed)} succeeded.\n\n"
+                            f"{failed_count} file(s) failed, "
+                            f"{partial} partial, {len(results) - failed_count - partial} succeeded.\n\n"
                             "See logs for details."
                         )
 

@@ -23,6 +23,20 @@ def load_dopplerview_config(config_path):
         return json.load(f)
 
 
+def report_batch(results):
+    statuses = {result["status"] for result in results}
+    for result in results:
+        print(f"{result['input']}  {result['status'].upper()}")
+        if result.get("error"):
+            print(result["error"], file=sys.stderr)
+        for name, step in result.get("steps", {}).items():
+            if step["status"] == "blocked":
+                print(f"  {name} blocked by {', '.join(step['blocked_by'])}")
+    if "failed" in statuses:
+        return 1
+    return 2 if "partial" in statuses else 0
+
+
 def main():
     matplotlib.use("Agg")
     log_config.setup_logging()
@@ -106,11 +120,10 @@ def main():
 
     try:
         pipeline.load_input(input)
-        pipeline.run_batch(targets=targets)
+        return report_batch(pipeline.run_batch(targets=targets))
     finally:
         pipeline.close()
 
-    return 0
 
 
 if __name__ == '__main__':

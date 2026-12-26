@@ -3,6 +3,7 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable, Dict, Iterable, List, Optional, Set, Union
+from dopplerview.utils.cancellation import OperationCancelled
 import threading
 import time
 import logging
@@ -254,6 +255,7 @@ class DAGEngine:
         with self._lock:
             self._invalidated.clear()
 
+        self.targets = list(targets or self.execution_order)
         if targets is None:
             self._steps_to_run = list(self.execution_order)
         else:
@@ -277,10 +279,8 @@ class DAGEngine:
             step = self.steps.get(name)
             if step is None:
                 raise ValueError(f"Unknown step: '{name}'")
-            for key in step.requires:
-                producer = self._find_producer(key)
-                if producer:
-                    collect(producer)
+            for producer in self.reverse_graph.get(name, ()):
+                collect(producer)
 
         for t in targets:
             if t not in self.steps:
@@ -339,15 +339,15 @@ class DAGEngine:
             memory_values["process_peak_rss_mb"],
         )
 
-        if callback:
-            callback("step_done", step.name, elapsed)
-
         self._record_step_fingerprint(ctx, step, step_fingerprint)
         step.export(
             ctx,
             debug_mode=self.debug_mode,
             fingerprint=step_fingerprint,
         )
+
+        if callback:
+            callback("step_done", step.name, elapsed)
 
     @staticmethod
     def _record_step_fingerprint(ctx, step, step_fingerprint):
@@ -377,7 +377,7 @@ class DAGEngine:
         ctx,
         targets: Optional[List[str]] = None,
         callback: Optional[Callable] = None,
-    ) -> None:
+    ) -> dict:
         """
         Execute the DAG, running independent steps in parallel.
 
@@ -418,71 +418,53 @@ class DAGEngine:
                 waves,
             )
 
-        completed = 0
-        total = len(steps_to_run)
+        report = {}
+        self._steps_to_run = None
+
+        def execute(name, index):
+            try:
+                return self._execute_step_in_run(ctx, name, index, len(steps_to_run), callback)
+            except OperationCancelled:
+                raise
+            except Exception as error:
+                logger.exception("[DAG] Step '%s' failed", name)
+                return {"status": "failed", "error": f"{type(error).__name__}: {error}"}
 
         for wave_index, wave in enumerate(waves):
-            if len(wave) == 1:
-                record_for_context(
-                    ctx,
-                    "dag_wave",
-                    wave=wave_index,
-                    ready_steps=len(wave),
-                    effective_workers=1,
-                    configured_workers=self.max_workers,
-                )
-                # Single step: run directly, no thread overhead
-                try:
-                    self._execute_step_in_run(
-                        ctx, wave[0], completed, total, callback
-                    )
-                    completed += 1
-                except Exception:
-                    logger.exception(f"[DAG] Step '{wave[0]}' failed")
-                    raise
-            else:
-                # Multiple independent steps: run in parallel
-                futures = {}
-                effective_workers = min(len(wave), self.max_workers)
-                with ThreadPoolExecutor(max_workers=effective_workers) as executor:
-                    record_for_context(
-                        ctx,
-                        "dag_wave",
-                        wave=wave_index,
-                        ready_steps=len(wave),
-                        effective_workers=effective_workers,
-                        configured_workers=self.max_workers,
-                    )
-                    for offset, step_name in enumerate(wave):
-                        future = executor.submit(
-                            self._execute_step_in_run,
-                            ctx,
-                            step_name,
-                            completed + offset,
-                            total,
-                            callback,
-                        )
-                        futures[future] = step_name
+            ready = []
+            for name in wave:
+                blockers = sorted(parent for parent in self.reverse_graph.get(name, ())
+                                  if report[parent]["status"] in ("failed", "blocked"))
+                if blockers:
+                    report[name] = {"status": "blocked", "blocked_by": blockers}
+                else:
+                    ready.append(name)
 
-                    for future in as_completed(futures):
-                        step_name = futures[future]
-                        try:
-                            future.result()
+            if ready:
+                workers = min(len(ready), self.max_workers or available_cpu_count())
+                record_for_context(ctx, "dag_wave", wave=wave_index, ready_steps=len(ready),
+                                   effective_workers=workers, configured_workers=self.max_workers)
+                start = len(report)
+                if workers == 1:
+                    for index, name in enumerate(ready, start):
+                        report[name] = execute(name, index)
+                else:
+                    with ThreadPoolExecutor(max_workers=workers) as executor:
+                        futures = {executor.submit(execute, name, index): name
+                                   for index, name in enumerate(ready, start)}
+                        for future in as_completed(futures):
+                            report[futures[future]] = future.result()
 
-                        except Exception:
-                            logger.exception(
-                                f"[DAG] Step '{step_name}' failed"
-                            )
-                            for pending in futures:
-                                if pending is not future:
-                                    pending.cancel()
-                            raise
-
-                        completed += 1
+            # Discard partial writes and stale descendants before the next wave.
+            for name in wave:
+                if report[name]["status"] in ("failed", "blocked"):
+                    ctx.discard_step(name, self.steps[name].produces)
+                    if callback:
+                        callback("step_" + report[name]["status"], name)
 
         with self._lock:
             self._invalidated.clear()
-        self._steps_to_run = None
+        return report
 
     def _execute_step_in_run(
         self,
@@ -491,7 +473,7 @@ class DAGEngine:
         index: int,
         total: int,
         callback: Optional[Callable],
-    ) -> None:
+    ) -> dict:
         """Decide whether to run or skip a step, then act accordingly."""
         step = self.steps[step_name]
 
@@ -505,15 +487,14 @@ class DAGEngine:
             logger.info(f"[DAG] Running (invalidated): '{step_name}'")
             self._run_step(ctx, step, callback=callback)
             self._mark_invalidated(step_name)  # propagate to downstream
-            return
+            return {"status": "succeeded"}
 
         if not self._should_run(step, ctx):
             logger.info(
                 "[DAG] Skipping (valid cache): '%s'; exporting cached outputs",
                 step_name,
             )
-            if callback:
-                callback("step_skipped", step_name)
+
             step_fingerprint = step.fingerprint(ctx)
             self._record_step_fingerprint(ctx, step, step_fingerprint)
             step.export(
@@ -521,7 +502,10 @@ class DAGEngine:
                 debug_mode=self.debug_mode,
                 fingerprint=step_fingerprint,
             )
-            return
+            if callback:
+                callback("step_skipped", step_name)
+            return {"status": "cached"}
 
         logger.info(f"[DAG] Running step: '{step_name}'")
         self._run_step(ctx, step, callback=callback)
+        return {"status": "succeeded"}

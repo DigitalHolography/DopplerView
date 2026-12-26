@@ -286,7 +286,14 @@ class Context:
             self.output_manager.abort_run()
             raise
         if success:
-            self.output_manager.commit_run()
+            try:
+                report = getattr(self, "run_report", None)
+                if report:
+                    self.output_manager.write_run_report(report)
+                self.output_manager.commit_run()
+            except Exception:
+                self.output_manager.abort_run()
+                raise
         else:
             self.output_manager.abort_run()
 
@@ -309,6 +316,13 @@ class Context:
                 raise RuntimeError(f"Missing required context key: '{key}'")
             return self.get(key)
         
+    def discard_step(self, name, keys):
+        with self.lock:
+            self.metadata["step_hashes"].pop(name, None)
+            for key in keys:
+                self.__cache.pop(key, None)
+                self.metadata["artifact_fingerprints"].pop(key, None)
+
     def clear_input_list(self):
         with self.lock:
             self.input_list = []
@@ -373,6 +387,13 @@ class Context:
     #                 cache[key] = value
     #                 self.cache_value(key)  # Mark as cached after exporting
     #     h5_file.write_dict_to_h5(cache, filepath, overwrite=False)
+
+def recording_status(steps, targets):
+    completed = sum(steps[name]["status"] in ("succeeded", "cached") for name in targets)
+    if completed == len(targets):
+        return "success"
+    return "partial" if completed else "failed"
+
 
 class Pipeline:
     def __init__(
@@ -499,8 +520,14 @@ class Pipeline:
         status = "failed"
         execution_error = None
         try:
-            self.engine.run(self.ctx, targets, callback=callback)
-            status = "success"
+            self.ctx.run_report = None
+            steps = self.engine.run(self.ctx, targets, callback=callback)
+            requested = self.engine.targets
+            # Include unselected steps so consumers can distinguish them from blockers.
+            for name in self.engine.execution_order:
+                steps.setdefault(name, {"status": "not_executed"})
+            status = recording_status(steps, requested)
+            self.ctx.run_report = {"status": status, "targets": requested, "steps": steps}
         except BaseException as error:
             execution_error = error
             raise
@@ -521,7 +548,7 @@ class Pipeline:
                 )
             finally:
                 try:
-                    self.ctx.finish_output_manager(success=status == "success")
+                    self.ctx.finish_output_manager(success=status in ("success", "partial"))
                 except Exception:
                     if execution_error is None:
                         raise
@@ -529,7 +556,7 @@ class Pipeline:
                         "[Pipeline] Output cleanup also failed; preserving the "
                         "original execution error"
                     )
-        logger.info(f"[Pipeline] Finished execution in {elapsed:.2f}s")
+        logger.info(f"[Pipeline] Finished execution in {elapsed:.2f}s\n")
 
         # # If in debug mode, save the entire cache to the H5 file after execution
         # if self.ctx.debug_mode:
@@ -575,11 +602,10 @@ class Pipeline:
 
                 continue
 
-            results.append({
-                "input": str(input_path),
-                "status": "success",
-                "error": None,
-            })
+            report = getattr(self.ctx, "run_report", None) or {"status": "success", "steps": {}}
+            errors = [f"{name}: {step['error']}" for name, step in report["steps"].items()
+                      if step["status"] == "failed"]
+            results.append({"input": str(input_path), **report, "error": "\n".join(errors) or None})
 
             if callback:
                 callback("pipeline_done", i, total)
@@ -588,7 +614,7 @@ class Pipeline:
             callback("batch_done", results)
 
         succeeded = sum(result["status"] == "success" for result in results)
-        failed = len(results) - succeeded
+        failed = sum(result["status"] == "failed" for result in results)
         metrics = getattr(self.ctx, "runtime_metrics", None)
         if metrics is not None:
             metrics.record(
@@ -596,6 +622,7 @@ class Pipeline:
                 duration_s=time.perf_counter() - batch_started,
                 inputs=total,
                 succeeded=succeeded,
+                partial=len(results) - succeeded - failed,
                 failed=failed,
             )
 
@@ -603,3 +630,4 @@ class Pipeline:
 
     def close(self):
         self.ctx.close()
+
