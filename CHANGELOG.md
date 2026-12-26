@@ -1,6 +1,7 @@
 # Changelog
 
 ## 1.8.2
+* Continue running independent DAG steps after a failure
 * Add raw vessel and choroidal vessel masks to the available outputs
 * Raise optic-disc detection confidence
 * Fall back to the systolic gradient method if pre-mask clustering fails
