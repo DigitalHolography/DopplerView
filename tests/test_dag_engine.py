@@ -150,9 +150,37 @@ def test_failure_stops_dependent_execution(fake_context_factory):
     engine = DAGEngine([failing, downstream])
     ctx = fake_context_factory({"input": "source"})
 
-    with pytest.raises(ValueError, match="deliberate failure"):
-        engine.run(ctx, callback=lambda event, *args: events.append((event, args)))
-
+    report = engine.run(ctx, callback=lambda event, *args: events.append((event, args)))
+    assert report["failing"]["status"] == "failed"
+    assert report["downstream"]["blocked_by"] == ["failing"]
     assert not ctx.has("result")
-    assert any(event == "step_start" and args[0] == "failing" for event, args in events)
-    assert not any(args and args[0] == "downstream" for _, args in events)
+    assert ("step_failed", ("failing",)) in events
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_retry_same_recording(fake_context_factory, workers):
+    ctx = fake_context_factory({"input": "source"})
+    def unstable(ctx):
+        ctx.set("a", "partial")
+        if broken:
+            raise ValueError("broken")
+        ctx.set("a", "valid")
+
+    engine = DAGEngine([
+        make_step("bad", {"input"}, {"a"}, unstable),
+        make_step("other", {"input"}, {"b"}),
+        make_step("child", {"a"}, {"c"}),
+        make_step("independent", {"b"}, {"d"}),
+        make_step("join", {"c", "d"}, {"end"}),
+    ], max_workers=workers)
+    broken = False
+    engine.run(ctx)
+    broken = True
+    ctx.values.pop("a")
+    result = engine.run(ctx, ["join"])
+    assert result["join"]["blocked_by"] == ["child"]
+    assert result["independent"]["status"] in ("cached", "succeeded")
+    assert all(not ctx.has(k) for k in ("a", "c", "end"))
+    broken = False
+    assert engine.run(ctx, ["join"])["join"]["status"] == "succeeded"
+    assert ctx.get("a") == "valid"
