@@ -309,6 +309,13 @@ class Context:
                 raise RuntimeError(f"Missing required context key: '{key}'")
             return self.get(key)
         
+    def discard_step(self, name, keys):
+        with self.lock:
+            self.metadata["step_hashes"].pop(name, None)
+            for key in keys:
+                self.__cache.pop(key, None)
+                self.metadata["artifact_fingerprints"].pop(key, None)
+
     def clear_input_list(self):
         with self.lock:
             self.input_list = []
@@ -603,3 +610,4 @@ class Pipeline:
 
     def close(self):
         self.ctx.close()
+
