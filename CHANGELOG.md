@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.2
+* Add raw vessel and choroidal vessel masks to the available outputs
+* Raise optic-disc detection confidence
+* Fall back to the systolic gradient method if pre-mask clustering fails
+* Fix pulse analysis errors: handle missing peaks, empty masks, constant signals and short recordings
+* Prevent unstable HF/LF ratios when low-frequency values are close to zero
+
 ## 1.8.0
 * Introduce a shared model executor following an execution policy, to ensure that parallelization libraries (OpenCV, scipy), models and concurrent DAG steps don't over-use threads
 * Ensure DAG determinism
