@@ -1,12 +1,12 @@
 import numpy as np
 
-from dopplerview.segmentation import pulse_analysis
+from dopplerview.cardiac import beats
 
 
 def test_peak_poor_signal_is_returned_unchanged():
     signal = np.zeros(20, dtype=float)
 
-    cleaned, reference, correlations = pulse_analysis.remove_bad_beats(
+    cleaned, reference, correlations = beats.remove_bad_beats(
         signal,
         beat_period=5,
     )
@@ -20,7 +20,7 @@ def test_peak_poor_video_is_returned_unchanged():
     signal = np.zeros(20, dtype=float)
     video = np.arange(80).reshape(20, 2, 2)
 
-    cleaned_signal, cleaned_video, *_ = pulse_analysis.remove_bad_beats_on_video(
+    cleaned_signal, cleaned_video, *_ = beats.remove_bad_beats_on_video(
         signal,
         video,
         beat_period=5,
@@ -33,12 +33,12 @@ def test_peak_poor_video_is_returned_unchanged():
 def test_zero_samples_inside_good_beats_are_preserved(monkeypatch):
     signal = np.array([9.0, 0.0, 1.0, 0.0, 1.0, 8.0])
     monkeypatch.setattr(
-        pulse_analysis,
+        beats,
         "get_peaks",
         lambda *_args, **_kwargs: np.array([1, 5]),
     )
 
-    cleaned, _, _ = pulse_analysis.remove_bad_beats(
+    cleaned, _, _ = beats.remove_bad_beats(
         signal,
         beat_period=4,
         threshold=-1,
@@ -50,12 +50,12 @@ def test_zero_samples_inside_good_beats_are_preserved(monkeypatch):
 def test_rejecting_every_detected_beat_falls_back_to_original(monkeypatch):
     signal = np.zeros(6, dtype=float)
     monkeypatch.setattr(
-        pulse_analysis,
+        beats,
         "get_peaks",
         lambda *_args, **_kwargs: np.array([1, 5]),
     )
 
-    cleaned, reference, correlations = pulse_analysis.remove_bad_beats(
+    cleaned, reference, correlations = beats.remove_bad_beats(
         signal,
         beat_period=4,
     )
@@ -70,7 +70,7 @@ def test_cycle_based_video_removal_uses_a_final_cycle_endpoint():
     signal = np.tile(cycle, 2)
     video = signal[:, None, None]
 
-    cleaned_signal, cleaned_video, *_ = pulse_analysis.remove_bad_beats_on_video(
+    cleaned_signal, cleaned_video, *_ = beats.remove_bad_beats_on_video(
         signal,
         video,
         beat_period=10,

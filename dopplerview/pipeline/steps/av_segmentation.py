@@ -1,6 +1,6 @@
 from dopplerview.pipeline.step import BaseStep
 import dopplerview.segmentation.process_masks as process_masks
-import dopplerview.segmentation.pulse_analysis as pa
+from dopplerview.cardiac import templates
 import dopplerview.segmentation.cluster_signals as cluster_signals
 from skimage.morphology import dilation, opening, disk
 from skimage.measure import label
@@ -164,7 +164,7 @@ class ChoroidalAVSegmentationStep(BaseStep):
             labels, _ = process_masks.get_labeled_vessels(vessels, mask_optic_disc=False)
 
         config = ctx.holodoppler_config
-        frequency = pa.get_effective_sampling_frequency(
+        frequency = templates.get_effective_sampling_frequency(
             config.get("sampling_freq", 37037), config.get("batch_stride", 256))
         arteries, candidates = cluster_signals.split_arteries(video, labels, frequency, ctx.require("beat_period"))
         aliased, veins = cluster_signals.split_veins(candidates, ctx.require("retinal_artery_mask"), high, low)

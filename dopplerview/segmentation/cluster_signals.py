@@ -3,7 +3,10 @@
 import numpy as np
 from sklearn.cluster import KMeans
 
-from dopplerview.segmentation import process_masks, pulse_analysis
+from dopplerview.segmentation import process_masks
+from dopplerview.cardiac import beats
+from dopplerview.cardiac import branches
+from dopplerview.cardiac.templates import get_cycle_template
 from dopplerview.processing.temporal import filtering
 from dopplerview.processing import signals as signal_extraction
 from dopplerview.processing import correlation
@@ -12,7 +15,7 @@ from dopplerview.processing import correlation
 def fourier_features_embedding(signals, period):
     if period is None or not np.isfinite(period) or period < 7:
         raise ValueError("Three harmonics require at least seven frames per beat")
-    templates = np.array([pulse_analysis.get_cycle_template(s, beat_period=period)
+    templates = np.array([get_cycle_template(s, beat_period=period)
                           for s in signals], dtype=float)
     centered = templates - templates.mean(axis=1, keepdims=True)
     spectrum = np.fft.rfft(centered, axis=1)[:, 1:4]
@@ -29,7 +32,7 @@ def split_arteries(video, labels, frequency, period):
     ids = np.unique(labels[labels > 0])
     if ids.size < 2:
         raise ValueError("Choroidal clustering requires at least two vessel branches")
-    signals = pulse_analysis.get_filtered_branch_signals(video, labels, frequency)
+    signals = branches.get_filtered_branch_signals(video, labels, frequency)
     features = fourier_features_embedding(signals, period)
     model = KMeans(n_clusters=2, n_init=20, random_state=0).fit(features)
     if np.unique(model.labels_).size != 2:
@@ -42,7 +45,7 @@ def split_arteries(video, labels, frequency, period):
         mask = np.isin(labels, ids[model.labels_ == cluster])
         pulse = signal_extraction.get_pulse_from_mask(video, mask)
         filtered = filtering.get_filtered_pulse(pulse, frequency)
-        peaks = pulse_analysis.get_nb_of_positive_peaks(filtered, period)
+        peaks = beats.get_nb_of_positive_peaks(filtered, period)
         masks.append(mask)
         scores.append((peaks, np.max(np.gradient(filtered))))
     if scores[0] == scores[1]:

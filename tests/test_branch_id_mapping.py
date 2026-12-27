@@ -1,6 +1,8 @@
 import numpy as np
 
-from dopplerview.segmentation import process_masks, pulse_analysis
+from dopplerview.segmentation import process_masks
+from dopplerview.cardiac import branches
+from dopplerview.segmentation import pre_masks
 
 
 def test_branch_signal_rows_follow_present_noncontiguous_ids():
@@ -9,7 +11,7 @@ def test_branch_signal_rows_follow_present_noncontiguous_ids():
     video[:, 1, 1] = 5
     labeled_vessels = np.array([[2, 0], [0, 5]])
 
-    signals = pulse_analysis.get_filtered_branch_signals(
+    signals = branches.get_filtered_branch_signals(
         video,
         labeled_vessels,
         sampling_frequency=40,
@@ -23,15 +25,15 @@ def test_branch_signal_rows_follow_present_noncontiguous_ids():
 def test_gradient_masks_map_signal_rows_to_actual_branch_ids(monkeypatch):
     labeled_vessels = np.array([[2, 2, 0], [0, 5, 5]])
     signals = np.ones((2, 20))
-    monkeypatch.setattr(pulse_analysis, "compute_period", lambda *_args: 5)
+    monkeypatch.setattr(pre_masks, "compute_period", lambda *_args: 5)
     monkeypatch.setattr(
-        pulse_analysis,
+        pre_masks,
         "select_regular_peaks",
         lambda *_args: (np.array([1, 0]), []),
     )
-    monkeypatch.setattr(pulse_analysis, "check_validity", lambda *_args: True)
+    monkeypatch.setattr(pre_masks, "check_validity", lambda *_args: True)
 
-    artery, vein = pulse_analysis.compute_pre_masks_by_systolic_gradient(
+    artery, vein = pre_masks.compute_pre_masks_by_systolic_gradient(
         signals,
         labeled_vessels,
         sampling_frequency=40,
@@ -51,24 +53,24 @@ def test_clustering_masks_map_cluster_rows_to_actual_branch_ids(monkeypatch):
 
     labeled_vessels = np.array([[2, 2, 0], [0, 5, 5]])
     signals = np.vstack([np.full(20, 2.0), np.full(20, 5.0)])
-    monkeypatch.setattr(pulse_analysis, "KMeans", FakeKMeans)
+    monkeypatch.setattr(pre_masks, "KMeans", FakeKMeans)
     monkeypatch.setattr(
-        pulse_analysis,
+        pre_masks,
         "get_cycle_template",
         lambda branch, *_args, **_kwargs: (branch, 5),
     )
     monkeypatch.setattr(
-        pulse_analysis,
+        pre_masks,
         "compute_z",
         lambda template: complex(template[0], 0),
     )
     monkeypatch.setattr(
-        pulse_analysis,
+        pre_masks,
         "get_nb_of_positive_peaks",
         lambda signal, _period: 2 if signal[0] == 2 else 1,
     )
 
-    artery, vein, labels, _ = pulse_analysis.compute_pre_masks_by_clustering(
+    artery, vein, labels, _ = pre_masks.compute_pre_masks_by_clustering(
         signals,
         labeled_vessels,
         sampling_frequency=40,

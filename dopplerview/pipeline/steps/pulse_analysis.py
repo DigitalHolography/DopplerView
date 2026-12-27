@@ -1,5 +1,10 @@
 from dopplerview.pipeline.step import BaseStep, NestedStep
-from dopplerview.segmentation import process_masks, pulse_analysis
+from dopplerview.segmentation import process_masks
+from dopplerview.cardiac import beats
+from dopplerview.cardiac import branches
+from dopplerview.cardiac import templates
+from dopplerview.cardiac import temporal_cues
+from dopplerview.segmentation import pre_masks
 from dopplerview.processing.temporal import filtering
 from dopplerview.processing import signals as signal_extraction
 from dopplerview.processing import correlation
@@ -39,7 +44,7 @@ class PreArteryMaskStep(BaseStep):
         fs = ctx.holodoppler_config.get("sampling_freq", 37037)
         stride = ctx.holodoppler_config.get("batch_stride", 256)
 
-        sampling_frequency = pulse_analysis.get_effective_sampling_frequency(fs, stride)
+        sampling_frequency = templates.get_effective_sampling_frequency(fs, stride)
         
         self.logger.info(f"    - Camera sampling frequency: {fs} Hz, batch stride: {stride}. Effective sampling frequency after accounting for batch stride: {sampling_frequency:.2f} Hz")
 
@@ -62,7 +67,7 @@ class PreArteryMaskStep(BaseStep):
 
         # --- Step 2: Compute mean temporal signal for each branch ---
         # ctx.output_manager.output("pulse_analysis", "M0_ff_video", video, "video")
-        signals = pulse_analysis.get_filtered_branch_signals(video, labeled_vessels, sampling_frequency)
+        signals = branches.get_filtered_branch_signals(video, labeled_vessels, sampling_frequency)
         ctx.output_manager.output("pulse_analysis", "labeled_vessels", labeled_vessels, "labeled_mask")
         branch_means = np.nanmean(signals, axis=1, keepdims=True)
         branch_means[~np.isfinite(branch_means)] = 0
@@ -81,7 +86,7 @@ class PreArteryMaskStep(BaseStep):
         # --- Step 3: Correct signals by aligning with median heartbeat ---
         correct_branch_signals = ctx.dopplerview_config.get("Mask").get("CorrectBranchSignals", True)
         if correct_branch_signals:
-            beat_period_frames = pulse_analysis.compute_period(signals_n, sampling_frequency)
+            beat_period_frames = templates.compute_period(signals_n, sampling_frequency)
             if beat_period_frames is None:
                 self.logger.warning(
                     "    - Could not estimate a cardiac period from branch signals. Skipping signal correction."
@@ -91,7 +96,7 @@ class PreArteryMaskStep(BaseStep):
                 bpm = 60 / beat_period_time
 
                 self.logger.info(f"    - Median heartbeat period: {beat_period_time:.2f} seconds ({beat_period_frames} frames) -> {bpm:.2f} bpm.")
-                func = partial(pulse_analysis.correct_signal_with_heartbeat, beat_period=beat_period_frames, k=5)
+                func = partial(beats.correct_signal_with_heartbeat, beat_period=beat_period_frames, k=5)
                 corrected_signals = np.asarray(ctx.parallel.map(
                     func,
                     signals_n,
@@ -112,14 +117,14 @@ class PreArteryMaskStep(BaseStep):
         if pre_mask_method == "clustering":
             try:
                 self.logger.info("    - Pre-classifying arteries and veins using clustering on the first harmonic of branch signals in the complex domain")
-                pre_artery_mask, pre_vein_mask, labels, z = pulse_analysis.compute_pre_masks_by_clustering(signals_n, labeled_vessels, sampling_frequency)
+                pre_artery_mask, pre_vein_mask, labels, z = pre_masks.compute_pre_masks_by_clustering(signals_n, labeled_vessels, sampling_frequency)
                 ctx.output_manager.save_clusterization("pulse_analysis", "pre_mask_clusterization", labels, z)
             except Exception as e:
                 self.logger.warning(f"Error occurred while pre-classifying with clustering: {e}. Falling back to gradient method.")
                 pre_mask_method = "gradient"
         if pre_mask_method == "gradient":
             self.logger.info("    - Pre-classifying arteries and veins using systolic gradient")
-            pre_artery_mask, pre_vein_mask = pulse_analysis.compute_pre_masks_by_systolic_gradient(signals_n, labeled_vessels, sampling_frequency)
+            pre_artery_mask, pre_vein_mask = pre_masks.compute_pre_masks_by_systolic_gradient(signals_n, labeled_vessels, sampling_frequency)
         ctx.output_manager.save_overlay("pulse_analysis", "av_overlay_pre_masks", ctx.require("M0_ff_image"), [pre_artery_mask, pre_vein_mask])
         ctx.set("pre_artery_mask", pre_artery_mask)
         ctx.set("pre_vein_mask", pre_vein_mask)
@@ -171,7 +176,7 @@ class ComputeTemporalCuesStep(BaseStep):
         fs = ctx.holodoppler_config.get("sampling_freq", 37037)
         stride = ctx.holodoppler_config.get("batch_stride", 256)
 
-        sampling_frequency = pulse_analysis.get_effective_sampling_frequency(fs, stride)
+        sampling_frequency = templates.get_effective_sampling_frequency(fs, stride)
 
         arterial_pulse_filtered = filtering.get_filtered_pulse(arterial_pulse, sampling_frequency)
         venous_pulse_filtered = filtering.get_filtered_pulse(venous_pulse, sampling_frequency)
@@ -182,7 +187,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         # --- Remove bad beats from arterial pulse by comparing to median beat pattern ---
 
-        beat_period_frames = pulse_analysis.compute_period(arterial_pulse_filtered, sampling_frequency)
+        beat_period_frames = templates.compute_period(arterial_pulse_filtered, sampling_frequency)
         if beat_period_frames is None:
             raise RuntimeError(
                 "Cannot compute temporal cues: no cardiac period was detected in the arterial pulse"
@@ -197,7 +202,7 @@ class ComputeTemporalCuesStep(BaseStep):
             arterial_pulse_cleaned = arterial_pulse_filtered
             video_cleaned = video
         else:
-            arterial_pulse_cleaned, video_cleaned, beat_signal, median_beat, peaks = pulse_analysis.remove_bad_beats_on_video(arterial_pulse_filtered, video, beat_period_frames, threshold=0.8)
+            arterial_pulse_cleaned, video_cleaned, beat_signal, median_beat, peaks = beats.remove_bad_beats_on_video(arterial_pulse_filtered, video, beat_period_frames, threshold=0.8)
             ctx.output_manager.output("pulse_analysis", f"outlier removal", (arterial_pulse_filtered, beat_signal), "signal", options={"multiple_signals": True, "legend": ["Original Signal", "beat signal"]})
             ctx.output_manager.output("pulse_analysis", f"median beat", median_beat, "signal")
             ctx.output_manager.output("pulse_analysis", f"peaks", (arterial_pulse_filtered, peaks), "signal", options={"scatter": True})
@@ -219,7 +224,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         # --- Accumulate frames at the systolic and diastolic peaks of the filtered pulses ---
         
-        diasys, sysindexes, diasindexes, systole, diastole, sys_index_list = pulse_analysis.compute_diasys_image(video_cleaned, arterial_pulse_cleaned, sampling_frequency)
+        diasys, sysindexes, diasindexes, systole, diastole, sys_index_list = temporal_cues.compute_diasys_image(video_cleaned, arterial_pulse_cleaned, sampling_frequency)
         ctx.output_manager.output("pulse_analysis", f"diasys image RGB", diasys, "image", options={"blue_gray_red": True, "M0_ff_image": M0_ff_image_cleaned})
         ctx.output_manager.output("pulse_analysis", f"diasys plot", (arterial_pulse_cleaned, sysindexes), "signal", options={"scatter": True})
 

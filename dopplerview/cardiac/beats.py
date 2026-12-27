@@ -1,24 +1,11 @@
-"""
-Pulse analysis module for analyzing temporal pulsatility in vessels
-"""
-
 import numpy as np
-from scipy.signal import butter, filtfilt, find_peaks, savgol_filter,detrend
-from scipy.ndimage import gaussian_filter1d
+from scipy.signal import find_peaks
+from scipy.signal import savgol_filter
 from scipy.interpolate import CubicSpline
 from scipy.interpolate import interp1d
+from dopplerview.cardiac.templates import get_cycle_template
+from dopplerview.cardiac.templates import get_cycle_templates
 
-from skimage.measure import label
-from skimage import measure
-from sklearn.cluster import KMeans
-
-from dopplerview.processing.temporal import filtering
-from dopplerview.utils import image_utils
-
-import logging
-logger = logging.getLogger(__name__)
-
-# ================================ Pre-artery mask ================================ #
 
 def get_beats(signal, sys_idx, target_len=None):
     """
@@ -75,6 +62,7 @@ def get_beats(signal, sys_idx, target_len=None):
     # --- Median beat (robust template) ---
     return beats
 
+
 def fill_with_beat(beat, start_offset, end_offset, length):
     """
     Fill the start and end of the signal with the average beat to create a pseudo beat.
@@ -102,6 +90,7 @@ def fill_with_beat(beat, start_offset, end_offset, length):
         pseudo_signal[-(end_offset % l):] = beat[:(end_offset % l)]
     return pseudo_signal
 
+
 def get_pseudo_signal(beat, peaks, length):
     """
     Create a pseudo beat by repeating the average beat and aligning it with the peaks.
@@ -120,6 +109,7 @@ def get_pseudo_signal(beat, peaks, length):
         pseudo_signal[peaks[i]:peaks[i + 1]] = f(np.linspace(0, 1, peaks[i + 1] - peaks[i]))
         
     return pseudo_signal
+
 
 def correct_signal(signal, pseudo_signal, k=2):
     """
@@ -160,6 +150,7 @@ def correct_signal(signal, pseudo_signal, k=2):
     signal_clean = pseudo_signal + alpha * residual
     return signal_clean
 
+
 def get_peaks(signal, beat_period, height_percentile=80, distance_tolerance=0.8):
     """
     Get peaks of the signal using a robust method based on the beat period.
@@ -180,6 +171,7 @@ def get_peaks(signal, beat_period, height_percentile=80, distance_tolerance=0.8)
     )
 
     return peaks
+
 
 def correct_signal_with_heartbeat(signal, beat_period, sampling_freq=None, k=2, distance_tolerance=0.8, use_peaks=True):
     """Correct the signal using heartbeat-based correction.
@@ -263,6 +255,7 @@ def remove_bad_beats(signal, beat_period, threshold=0.5):
 
     return signal[keep_samples], beat_signal[keep_samples], correlations
 
+
 def remove_bad_beats_on_video(signal, video, beat_period, threshold=0.5, distance_tolerance=0.8, use_peaks=True):
     """Remove frames on the video corresponding to bad beats from the signal based on correlation with the average beat."""
     signal = np.asarray(signal)
@@ -330,6 +323,7 @@ def select_regular_peaks(signals_n, method, idx0, threshold=0.1, tolerance=0.3):
         return _select_minmax(signals_n, gradient_n, idx0)
 
     raise NotImplementedError
+
 
 def _select_minmax(signals_n, gradient_n, idx0):
     """
@@ -411,242 +405,6 @@ def _select_minmax(signals_n, gradient_n, idx0):
 
 #     return idx0
 
-def compute_period(signal, sampling_frequency,
-                 fmin=0.5, fmax=2.0):
-    """
-    Robust estimation of cardiac period in number of frames
-    """
-    if not np.isfinite(sampling_frequency) or sampling_frequency <= 0:
-        raise ValueError("sampling_frequency must be finite and positive")
-    if not np.isfinite(fmin) or not np.isfinite(fmax) or not 0 < fmin < fmax:
-        raise ValueError("fmin and fmax must be finite and satisfy 0 < fmin < fmax")
-
-    signal = np.squeeze(np.asarray(signal, dtype=float))
-    if signal.ndim == 2:
-        signal = np.nanmedian(signal, axis=0)
-    elif signal.ndim != 1:
-        raise ValueError("signal must be one-dimensional or a 2D collection of signals")
-
-    num_frames = len(signal)
-    if num_frames < 4:
-        return None
-
-    finite = np.isfinite(signal)
-    if np.count_nonzero(finite) < 4:
-        return None
-    if not finite.all():
-        sample_indices = np.arange(num_frames)
-        signal = np.interp(sample_indices, sample_indices[finite], signal[finite])
-    scale = max(1.0, np.max(np.abs(signal)))
-    if np.ptp(signal) <= np.finfo(float).eps * scale:
-        return None
-
-    # --- Detrend ---
-    signal = detrend(signal, type='linear')
-
-    # --- Windowing ---
-    window = np.hanning(num_frames)
-    signal = signal * window
-
-    # --- FFT ---
-    Y = np.fft.rfft(signal)
-    P = np.abs(Y)**2
-
-    # --- Frequency vector ---
-    f = np.fft.rfftfreq(num_frames, d=1/sampling_frequency)
-
-    # --- Physiological band ---
-    mask = (f > fmin) & (f < fmax)
-    f_sel = f[mask]
-    P_sel = P[mask]
-
-    selected_power = np.sum(P_sel)
-    if len(P_sel) == 0 or not np.isfinite(selected_power) or selected_power <= 0:
-        return None
-
-    # --- Smooth spectrum ---
-    P_sel = gaussian_filter1d(P_sel, sigma=2)
-
-    # --- Weighted frequency (robust) ---
-    smoothed_power = np.sum(P_sel)
-    if not np.isfinite(smoothed_power) or smoothed_power <= 0:
-        return None
-    f0 = np.sum(f_sel * P_sel) / smoothed_power
-    if not np.isfinite(f0) or f0 <= 0:
-        return None
-
-    # --- Convert to index ---
-    t0 = 1 / f0
-    period_frames = int(round(t0 * sampling_frequency))
-
-    return period_frames
-
-
-def check_validity(signal, sampling_frequency, beat_period=None):
-    """
-    CHECK_VALIDITY  Check if a temporal signal is periodic and not noise.
-
-        is_valid = check_validity(signal, sampling_frequency)
-
-        INPUTS:
-            signal : 1 x N vector, normalized temporal signal of one branch
-            sampling_frequency     : sampling frequency in Hz
-
-        OUTPUT:
-            is_valid : true if the signal is periodic,
-                      false otherwise.
-
-        The function uses the power spectrum of the signal to test:
-            - if it has sufficient total energy,
-            - if there is a strong dominant frequency,
-            - if that frequency lies in a physiological range.
-    """
-
-    # ---------------- Parameters ----------------
-    purity_threshold = 0.3   # required purity (tune as needed)
-    freqRange = (0.5, 2.0)  # Hz, physiological range (30–120 bpm)
-
-    # ---------------- Preprocessing ----------------
-    if not np.isfinite(sampling_frequency) or sampling_frequency <= 0:
-        raise ValueError("sampling_frequency must be finite and positive")
-    signal = np.asarray(signal, dtype=float).ravel()
-    if signal.size < 4 or not np.all(np.isfinite(signal)):
-        return False
-    signal = signal - np.mean(signal)   # remove DC
-    numFrames = signal.size
-
-    # ---------------- Power Spectrum ----------------
-    Y = np.fft.fft(signal)
-    P2 = np.abs(Y / numFrames) ** 2     # power spectrum
-
-    half = numFrames // 2
-    P1 = P2[:half + 1].copy()
-    if P1.size > 2:
-        P1[1:-1] *= 2
-
-    f = sampling_frequency * np.arange(P1.size) / numFrames
-
-    # Restrict to physiological range
-    idxRange = (f >= freqRange[0]) & (f <= freqRange[1])
-    if not np.any(idxRange):
-        return False
-
-    f_local = f[idxRange]
-    P_local = P1[idxRange]
-
-    total_power = np.sum(P_local)
-    if total_power <= 0:
-        return False
-
-    P_local = P_local / total_power   # normalize for purity calc
-
-    # ---- Dominant frequency ----
-    idxMax = np.argmax(P_local)
-    f_branch = f_local[idxMax]
-
-    # ---- Spectral Purity Metrics ----
-    # 1. Energy concentration near dominant frequency
-    band = (f_local > f_branch - 0.2) & (f_local < f_branch + 0.2)
-    energyConcentration = np.sum(P_local[band])
-
-    # 2. Spectral entropy
-    eps = np.finfo(float).eps
-    if P_local.size == 1:
-        spectralEntropy = 0.0
-    else:
-        spectralEntropy = -np.sum(P_local * np.log(P_local + eps)) / np.log(P_local.size)
-    purityEntropy = 1.0 - spectralEntropy   # invert so 1 = pure, 0 = noisy
-
-    # 3. Combine into final purity score (weighted average)
-    purity = 0.7 * energyConcentration + 0.3 * purityEntropy
-
-    is_valid = purity > purity_threshold
-
-    return bool(is_valid)
-
-def get_filtered_branch_signals(video, labeled_vessels, sampling_frequency):
-    """
-    Get mean temporal signal for each branch in the labeled vessel mask.
-    """
-    video = np.asarray(video)
-    labeled_vessels = np.asarray(labeled_vessels)
-    if video.ndim != 3:
-        raise ValueError("video must have shape (T, H, W)")
-    if labeled_vessels.shape != video.shape[1:]:
-        raise ValueError("labeled_vessels must match the video's spatial shape")
-    if not np.isfinite(sampling_frequency) or sampling_frequency <= 30:
-        raise ValueError("sampling_frequency must be greater than 30 Hz for a 15 Hz low-pass filter")
-
-    num_frames = video.shape[0]
-    branch_ids = np.unique(labeled_vessels)
-    branch_ids = branch_ids[branch_ids > 0]
-    signals = np.zeros((branch_ids.size, num_frames))
-    b, a = butter(4, 15 / (sampling_frequency / 2), btype='low')
-    padlen = 3 * max(len(a), len(b))
-    moving_window = round(sampling_frequency * 0.1)
-
-    flat_labels = labeled_vessels.ravel()
-    vessel_positions = np.flatnonzero(flat_labels > 0)
-    vessel_labels = flat_labels[vessel_positions]
-    order = np.argsort(vessel_labels, kind="stable")
-    vessel_positions = vessel_positions[order]
-    vessel_labels = vessel_labels[order]
-    vessel_pixels = video.reshape(num_frames, -1)[:, vessel_positions]
-
-    for signal_index, branch_id in enumerate(branch_ids):
-        start = np.searchsorted(vessel_labels, branch_id, side="left")
-        stop = np.searchsorted(vessel_labels, branch_id, side="right")
-        branch_pixels = vessel_pixels[:, start:stop]
-        branch_mean = np.nanmean(branch_pixels, axis=1)
-
-        if branch_mean.size <= padlen:
-            signals[signal_index, :] = branch_mean
-        else:
-            signals[signal_index, :] = filtfilt(b, a, branch_mean)
-
-        if moving_window > 1:
-            signals[signal_index, :] = filtering.movmean(
-                signals[signal_index, :], moving_window
-            )
-
-    return signals
-
-def get_cycle_templates(signal, beat_period):
-    if beat_period is None or not np.isfinite(beat_period) or beat_period <= 0:
-        raise ValueError("beat_period must be a finite positive number")
-    beat_period = int(beat_period)
-    if beat_period < 1:
-        raise ValueError("beat_period must be at least one sample")
-    n_cycles = len(signal)//beat_period
-
-    cycles = signal[:n_cycles*beat_period].reshape(
-        n_cycles,
-        beat_period
-    )
-    return cycles
-
-def get_cycle_template(signal, sampling_freq=None, beat_period=None, return_period=False):
-    if beat_period is None:
-        if sampling_freq is None:
-            raise ValueError("Either sampling_freq or beat_period must be provided.")
-        beat_period = compute_period(signal, sampling_freq)
-    cycles = get_cycle_templates(signal, beat_period)
-    if cycles.shape[0] == 0:
-        raise ValueError("signal does not contain a complete cardiac cycle")
-    result = np.average(cycles, axis=0)
-    if return_period:
-        return result, beat_period
-    return result
-
-def compute_z(template):
-    template = template - np.mean(template)
-
-    H1 = np.fft.rfft(template)[1]
-
-    if np.abs(H1) < 1e-12:
-        return np.nan + 1j*np.nan
-
-    return H1 / np.abs(H1)
 
 def get_nb_of_positive_peaks(signal, beat_period):
     gradient = np.gradient(signal)
@@ -663,86 +421,6 @@ def get_nb_of_positive_peaks(signal, beat_period):
     # count positive peaks
     return np.sum(peaks_v > 0)
 
-def compute_pre_masks_by_systolic_gradient(signals, labeled_vessels, sampling_frequency):
-    """
-    Compute a preliminary artery mask based on pulse analysis of the video frames within the vessel mask.
-    """
-
-    idx0 = compute_period(signals, sampling_frequency)
-    s_idx, _ = select_regular_peaks(signals, "minmax", idx0)
-
-    is_pure = np.array([check_validity(sig, sampling_frequency) for sig in signals])
-    if not is_pure.any():
-        is_pure[:] = True
-
-    # Step 4: Combine into artery / vein masks
-    branch_ids = np.unique(labeled_vessels)
-    branch_ids = branch_ids[branch_ids > 0]
-    if branch_ids.size != len(signals):
-        raise ValueError("signals must contain exactly one row per labeled vessel branch")
-    valid_arteries = branch_ids[is_pure & (s_idx == 1)]
-    valid_veins = branch_ids[is_pure & (s_idx != 1)]
-    pre_mask_artery = np.isin(labeled_vessels, valid_arteries)
-    pre_mask_vein = np.isin(labeled_vessels, valid_veins)
-
-    return pre_mask_artery, pre_mask_vein
-
-
-def compute_pre_masks_by_clustering(signals, labeled_vessels, sampling_frequency):
-    """
-    Compute a preliminary artery mask based on the clustering of the complex first Fourier harmonic of all signals. 
-    The 2 clusters are then classified as artery or vein based on the number of positive peaks in their median signal's gradient.
-    """
-
-    # --- Compute median heartbeat template for each branch ---
-    cycle_templates = [get_cycle_template(branch, sampling_frequency, return_period=True) for branch in signals]
-    templates, periods = zip(*cycle_templates)
-    z = np.array([compute_z(template) for template in templates])
-    X = np.column_stack([
-        np.real(z),
-        np.imag(z)
-    ])
-
-    # --- Cluster branches based on heartbeat template shape ---
-    labels = KMeans(
-        n_clusters=2,
-        random_state=0
-    ).fit_predict(X)
-
-    branch_ids = np.unique(labeled_vessels)
-    branch_ids = branch_ids[branch_ids > 0]
-    if branch_ids.size != len(signals):
-        raise ValueError("signals must contain exactly one row per labeled vessel branch")
-
-    cluster0 = np.where(labels == 0)[0]
-    cluster1 = np.where(labels == 1)[0]
-
-    mask0 = np.isin(labeled_vessels, branch_ids[cluster0])
-    mask1 = ~mask0 & (labeled_vessels > 0)
-
-    cluster0_period = np.median(np.array(periods)[cluster0], axis=0)
-    cluster1_period = np.median(np.array(periods)[cluster1], axis=0)
-
-    cluster0_signal = np.median(signals[cluster0], axis=0)
-    cluster1_signal = np.median(signals[cluster1], axis=0)
-
-    # --- Classify based on number of positive peaks in the gradient of the median heartbeat ---
-    cluster0_peaks = get_nb_of_positive_peaks(cluster0_signal, cluster0_period)
-    cluster1_peaks = get_nb_of_positive_peaks(cluster1_signal, cluster1_period)
-
-    if cluster0_peaks > cluster1_peaks:
-        mask_artery = mask0
-        mask_vein = mask1
-        labels = np.where(labels == 0, 0, 1)  # artery=0, vein=1
-    else:
-        mask_artery = mask1
-        mask_vein = mask0
-        labels = np.where(labels == 0, 1, 0)  # artery=1, vein=0
-
-    return mask_artery, mask_vein, labels, z
-
-
-# ================================ Correlation ============================================== #
 
 def clean_cardiac_signal(sig, fs=250):
     sig = sig.copy().astype(float)
@@ -781,6 +459,7 @@ def clean_cardiac_signal(sig, fs=250):
 
 # ================================ Diastole/Systole Analysis ================================ #
 
+
 def validate_peaks(sys_idx_list, min_distance):
     """
     Validate Peaks (Removes peaks that are too close)
@@ -798,13 +477,6 @@ def validate_peaks(sys_idx_list, min_distance):
             i += 1
 
     return sys_idx_list
-
-def get_effective_sampling_frequency(sampling_freq, stride):
-    if not np.isfinite(sampling_freq) or sampling_freq <= 0:
-        raise ValueError("sampling_freq must be finite and positive")
-    if not np.isfinite(stride) or stride <= 0:
-        raise ValueError("stride must be finite and positive")
-    return sampling_freq / stride
 
 
 def find_systole_index(
@@ -903,91 +575,3 @@ def find_systole_index(
         sys_max_list,
         sys_min_list,
     )
-
-def compute_diasys(video, pulse_artery, sampling_frequency, pulse_vein=None):
-    numFrames = video.shape[0]
-
-    # --- Filter pulse_artery to remove high frequency noise ---
-
-    sys_index_list, _, _ = find_systole_index(
-        pulse_artery, sampling_frequency, pulse_vein
-    )
-
-    # --- Empty systole case ---
-    if sys_index_list is None or len(sys_index_list) == 0:
-        logger.warning("Warning: sys_index_list is empty. Skipping systole/diastole.")
-
-        amin = np.argmin(video, axis=2)
-        amax = np.argmax(video, axis=2)
-
-        # approximate MATLAB behavior
-        M0_Systole_img = np.take_along_axis(video, amax[..., None], axis=0)[..., 0]
-        M0_Diastole_img = np.take_along_axis(video, amin[..., None], axis=0)[..., 0]
-
-        return M0_Systole_img, M0_Diastole_img, 
-
-    numSys = len(sys_index_list)
-    fpCycle = int(round(numFrames / numSys))
-
-    sysindexes = []
-    diasindexes = []
-
-    # ---------------- Diastole ranges ----------------
-    for idx in range(numSys):
-        try:
-            start_idx = max(sys_index_list[idx] + int(round(fpCycle * 0.60)), 0)
-            search_end = min(sys_index_list[idx] + int(round(fpCycle * 0.95)), numFrames - 1)
-
-            local = pulse_artery[start_idx:search_end + 1]
-            if len(local) == 0:
-                continue
-
-            end_rel = np.argmin(local)
-            end_idx = start_idx + end_rel
-
-            dias_range = list(range(start_idx, min(end_idx + 1, numFrames)))
-            diasindexes.extend(dias_range)
-
-        except Exception:
-            pass
-
-    # ---------------- Systole ranges ----------------
-    for idx in range(numSys):
-        try:
-            start_idx = sys_index_list[idx]
-            search_end = min(start_idx + int(round(fpCycle * 0.35)), numFrames - 1)
-
-            local = pulse_artery[start_idx:search_end + 1]
-            if len(local) == 0:
-                continue
-
-            end_rel = np.argmax(local)
-            end_idx = start_idx + end_rel
-
-            sys_range = list(range(start_idx, min(end_idx + 1, numFrames)))
-            sysindexes.extend(sys_range)
-
-        except Exception:
-            pass
-
-    # --- Bounds / uniqueness ---
-    sysindexes = sorted(set(i for i in sysindexes if 0 <= i < numFrames))
-    diasindexes = sorted(set(i for i in diasindexes if 0 <= i < numFrames))
-
-    logger.info(f"    - Identified {len(sysindexes)} systole frames and {len(diasindexes)} diastole frames.")
-
-    if len(sysindexes) == 0:
-        sysindexes = [0]
-    if len(diasindexes) == 0:
-        diasindexes = [0]
-
-    # --- Mean images ---
-    M0_Systole_img, M0_Diastole_img = np.nanmean(video[sysindexes], axis=0), np.nanmean(video[diasindexes], axis=0)
-
-    return M0_Systole_img, M0_Diastole_img, sysindexes, diasindexes, sys_index_list
-
-def compute_diasys_image(video, pulse_artery, sampling_frequency, pulse_vein=None):
-    M0_Systole_img, M0_Diastole_img, sysindexes, diasindexes, sys_index_list = compute_diasys(video, pulse_artery, sampling_frequency=sampling_frequency, pulse_vein=pulse_vein)
-
-    diasys_image = M0_Systole_img - M0_Diastole_img
-    return diasys_image, sysindexes, diasindexes, M0_Systole_img, M0_Diastole_img, sys_index_list
