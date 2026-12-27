@@ -3,12 +3,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from dopplerview.pipeline.steps.preprocess import PreprocessStep
-from dopplerview.pipeline.steps.pulse_analysis import (
-    ComputeTemporalCuesStep,
-    PreArteryMaskStep,
-    PulseAnalysisStep,
-)
-import dopplerview.pipeline.steps.pulse_analysis as pulse_step_module
+from dopplerview.pipeline.steps.pre_artery_mask import PreArteryMaskStep
+from dopplerview.pipeline.steps.temporal_cues import ComputeTemporalCuesStep
+from dopplerview.pipeline.steps.pulse_analysis import PulseAnalysisStep
+import dopplerview.pipeline.steps.temporal_cues as pulse_step_module
 
 
 class DummyOutputManager:
