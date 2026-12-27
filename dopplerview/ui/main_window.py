@@ -90,6 +90,7 @@ class MainWindow(ThemeMixin):
         self.pipeline_commands = None
         self._pipeline_running = False
         self._stop_timer = None
+        self._pause_state = None
         self._validated_steps: set[str] = set()
         self.output_worker = None
         self.mp_context = multiprocessing.get_context("spawn")
@@ -265,14 +266,18 @@ class MainWindow(ThemeMixin):
         minimal_scrollbar.grid(row=0, column=1, sticky="ns")
         self.minimal_input_listbox.config(yscrollcommand=minimal_scrollbar.set)
 
+        controls = ttk.Frame(container)
+        controls.grid(row=3, column=0, pady=(0, 14))
         self.btn_run_minimal = ttk.Button(
-            container,
+            controls,
             text="Run full pipeline",
             command=self.run_pipelines_with_steps,
             state="disabled",
             style="Accent.TButton",
         )
-        self.btn_run_minimal.grid(row=3, column=0, pady=(0, 14))
+        self.btn_run_minimal.grid(row=0, column=0, padx=(0, 8))
+        self.btn_pause_minimal = self._pause_button(controls)
+        self.btn_pause_minimal.grid(row=0, column=1)
 
         progress_frame = ttk.Frame(container)
         progress_frame.grid(row=4, column=0, sticky="ew")
@@ -298,7 +303,7 @@ class MainWindow(ThemeMixin):
 
         self.buttons_frame = ttk.Frame(frame)
         self.buttons_frame.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        self.buttons_frame.columnconfigure(5, weight=1)
+        self.buttons_frame.columnconfigure(6, weight=1)
 
         self.btn_load = ttk.Button(
             self.buttons_frame,
@@ -329,19 +334,21 @@ class MainWindow(ThemeMixin):
             style="Accent.TButton",
         )
         self.btn_run.grid(row=0, column=3, padx=(0, 8))
+        self.btn_pause = self._pause_button(self.buttons_frame)
+        self.btn_pause.grid(row=0, column=4, padx=(0, 8))
         ttk.Button(
             self.buttons_frame,
             text="Logs",
             command=self.show_logs,
             style="Toolbar.TButton",
-        ).grid(row=0, column=4)
+        ).grid(row=0, column=5)
         self.status_label = ttk.Label(
             self.buttons_frame,
             textvariable=self.status_var,
             style="Muted.TLabel",
             anchor="e",
         )
-        self.status_label.grid(row=0, column=5, sticky="e", padx=(12, 0))
+        self.status_label.grid(row=0, column=6, sticky="e", padx=(12, 0))
         self.config_path_label = ttk.Label(
             self.buttons_frame,
             textvariable=self.config_path,
@@ -1095,12 +1102,37 @@ class MainWindow(ThemeMixin):
         if paths:
             self.load_input(paths)
 
+    def _pause_button(self, parent):
+        return ttk.Button(parent, text="Pause", command=self.toggle_pause,
+                          state="disabled", style="Toolbar.TButton")
+
+    def _set_pause_state(self, state):
+        self._pause_state = state
+        label = {"running": "Pause", "pausing": "Pausing…", "paused": "Resume"}
+        for button in (self.btn_pause, self.btn_pause_minimal):
+            button.config(text=label.get(state, "Pause"),
+                          state="normal" if state in ("running", "paused") else "disabled")
+
+    def toggle_pause(self):
+        if self._pause_state == "running":
+            self._set_pause_state("pausing")
+            self.status_var.set("Pausing…")
+            self.stop_request.set()
+        elif self._pause_state == "paused":
+            self.stop_request.clear()
+            self.pipeline_commands.put("resume")
+            self._set_pause_state("running")
+            self.status_var.set("Resuming…")
+
     def run_pipelines_with_steps(self):
         if self._pipeline_running:
             if self._stop_timer is None:
                 self.status_var.set("Stopping pipeline…")
                 for button in (self.btn_run, self.btn_run_minimal):
                     button.config(text="Stopping…", state="disabled")
+                if self._pause_state == "paused":
+                    self.pipeline_commands.put("stop")
+                self._set_pause_state(None)
                 self.stop_request.set()
                 self._stop_timer = self.root.after(3000, self._force_stop)
             return
@@ -1183,6 +1215,7 @@ class MainWindow(ThemeMixin):
             return
 
         self._pipeline_running = True
+        self._set_pause_state("running")
         for button in (self.btn_run, self.btn_run_minimal):
             button.config(text="Stop pipeline", state="normal")
         self.progress["value"] = 0
@@ -1225,6 +1258,7 @@ class MainWindow(ThemeMixin):
         self._finish_pipeline_ui()
 
     def _finish_pipeline_ui(self):
+        self._set_pause_state(None)
         self._pipeline_running = False
         if self._stop_timer is not None:
             self.root.after_cancel(self._stop_timer)
@@ -1349,6 +1383,8 @@ class MainWindow(ThemeMixin):
                 try:
                     event, data = self.queue.get_nowait()
                     if self._stop_timer is not None:
+                        if event == "paused":
+                            self.pipeline_commands.put("stop")
                         if event in ("worker_done", "error"):
                             self._finish_pipeline_ui()
                             return
@@ -1358,6 +1394,12 @@ class MainWindow(ThemeMixin):
 
                 if event == "log":
                     self._handle_pipeline_log(data)
+
+                elif event == "paused":
+                    self._set_pause_state("paused")
+                    self.update_step_display()
+                    self.status_var.set("Paused")
+                    break
 
                 elif event == "pipeline_start":
                     self._validated_steps.clear()
@@ -1371,7 +1413,8 @@ class MainWindow(ThemeMixin):
                         measure_name = Path(self.input_list[i]).stem
                     except Exception:
                         measure_name = "unknown input"
-                    self.status_var.set(f"Processing {i + 1} / {total}: {measure_name}")
+                    if self._pause_state != "pausing":
+                        self.status_var.set(f"Processing {i + 1} / {total}: {measure_name}")
 
                     self.input_listbox.selection_clear(0, tk.END)
                     self.minimal_input_listbox.selection_clear(0, tk.END)

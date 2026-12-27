@@ -184,3 +184,33 @@ def test_retry_same_recording(fake_context_factory, workers):
     broken = False
     assert engine.run(ctx, ["join"])["join"]["status"] == "succeeded"
     assert ctx.get("a") == "valid"
+
+
+def test_resume_reuses_completed_step_and_discards_interrupted_output(fake_context_factory):
+    from dopplerview.utils.cancellation import CancellationToken, OperationCancelled
+
+    ctx = fake_context_factory({"input": "source"})
+    ctx.cancellation = CancellationToken()
+    ctx.cancellation.stop_request = threading.Event()
+    calls = []
+
+    def interrupt_once(context):
+        calls.append("process")
+        if calls.count("process") == 1:
+            context.set("result", "partial")
+            context.cancellation.stop_request.set()
+
+    engine = DAGEngine([
+        make_step("read", {"input"}, {"raw"}, lambda ctx: calls.append("read")),
+        make_step("process", {"raw"}, {"result"}, interrupt_once),
+    ])
+    with pytest.raises(OperationCancelled):
+        engine.run(ctx)
+    assert ctx.has("raw")
+    assert not ctx.has("result")
+
+    ctx.cancellation.stop_request.clear()
+    report = engine.run(ctx)
+    assert report["read"]["status"] == "cached"
+    assert calls == ["read", "process", "process"]
+    assert ctx.get("result") == "process:result"

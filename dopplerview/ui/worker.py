@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dopplerview.input_output.output_manager import OutputManager
 from dopplerview.pipeline.pipeline import Pipeline
+from dopplerview.utils.cancellation import OperationCancelled
 
 from dopplerview.ui.image_utils import build_step_preview
 
@@ -198,8 +199,18 @@ def pipeline_process_worker(command_queue, queue_out, stop_request=None):
                     if preview is not None:
                         queue_out.put(("preview_image", (preview,)))
 
-            pipeline.run_batch(targets=targets, callback=callback)
+            def wait_for_resume():
+                queue_out.put(("paused", None))
+                command = command_queue.get()
+                if command is None:
+                    pipeline.close()
+                    return False
+                return command == "resume"
+
+            pipeline.run_batch(targets=targets, callback=callback, wait_for_resume=wait_for_resume)
             queue_out.put(("worker_done", None))
 
+        except OperationCancelled:
+            return
         except BaseException:
             queue_out.put(("error", traceback.format_exc()))
