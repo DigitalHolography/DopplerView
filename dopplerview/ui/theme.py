@@ -103,11 +103,12 @@ class ThemeMixin:
         style.configure("Drop.TFrame", borderwidth=1, relief="solid")
         style.configure("Preview.TFrame", borderwidth=1, relief="solid")
         style.configure("Log.TFrame", borderwidth=1, relief="solid")
-        style.configure("Step.TCheckbutton", foreground="white", padding=(4, 2))
+        step_color = "black" if theme == "light" else "white"
+        style.configure("Step.TCheckbutton", foreground=step_color, padding=(4, 2))
         style.configure("Failed.Step.TCheckbutton", foreground=self._error_color, padding=(4, 2))
         style.configure("Running.Step.TCheckbutton", foreground="orange", padding=(4, 2))
         style.configure("Done.Step.TCheckbutton", foreground=self._success_color, padding=(4, 2))
-        style.configure("Inactive.Step.TCheckbutton", foreground="white", padding=(4, 2))
+        style.configure("Inactive.Step.TCheckbutton", foreground=step_color, padding=(4, 2))
 
     def _configure_fallback_theme(self, style: ttk.Style, theme: str) -> None:
         """Small source-checkout fallback; packaged builds always include sv-ttk."""
