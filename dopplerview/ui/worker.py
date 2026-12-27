@@ -111,7 +111,7 @@ def _configure_child_process_logging(queue_out):
     handler.setFormatter(logging.Formatter("%(message)s"))
     root_logger.addHandler(handler)
 
-def pipeline_process_worker(command_queue, queue_out):
+def pipeline_process_worker(command_queue, queue_out, stop_request=None):
     """
     Run GUI pipeline commands in a persistent child process.
 
@@ -159,6 +159,7 @@ def pipeline_process_worker(command_queue, queue_out):
             else:
                 pipeline.ctx.output_manager.disable_output()
 
+            pipeline.ctx.cancellation.stop_request = stop_request
             pipeline.set_execution_profile(execution_profile)
 
             pipeline.load_model_registry(models_config_path)

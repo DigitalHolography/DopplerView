@@ -19,7 +19,7 @@ from dopplerview.input_output.output_manager import OutputManager
 from dopplerview.utils import json_utils
 from dopplerview.utils.native_threads import configure_native_threads
 from dopplerview.utils.shared_executor import SharedExecutor
-from dopplerview.utils.cancellation import CancellationToken
+from dopplerview.utils.cancellation import CancellationToken, OperationCancelled
 from dopplerview.utils.runtime_metrics import (
     RuntimeMetrics,
     process_snapshot,
@@ -579,8 +579,13 @@ class Pipeline:
                 callback("pipeline_start", i, total)
 
             try:
+                self.ctx.cancellation.reset()
+                self.ctx.cancellation.check()
                 self.ctx.load_input_folder(input_path)
                 self.run(targets=targets, callback=callback)
+
+            except OperationCancelled:
+                raise
 
             except Exception:
                 error_text = traceback.format_exc()

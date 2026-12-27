@@ -88,6 +88,8 @@ class MainWindow(ThemeMixin):
         self._ui_log_handler: logging.Handler | None = None
         self.pipeline_worker = None
         self.pipeline_commands = None
+        self._pipeline_running = False
+        self._stop_timer = None
         self._validated_steps: set[str] = set()
         self.output_worker = None
         self.mp_context = multiprocessing.get_context("spawn")
@@ -1094,6 +1096,14 @@ class MainWindow(ThemeMixin):
             self.load_input(paths)
 
     def run_pipelines_with_steps(self):
+        if self._pipeline_running:
+            if self._stop_timer is None:
+                self.status_var.set("Stopping pipeline…")
+                for button in (self.btn_run, self.btn_run_minimal):
+                    button.config(text="Stopping…", state="disabled")
+                self.stop_request.set()
+                self._stop_timer = self.root.after(3000, self._force_stop)
+            return
         steps = self.get_selected_steps()
         self.run_pipelines(steps=steps)
 
@@ -1172,8 +1182,9 @@ class MainWindow(ThemeMixin):
             messagebox.showerror("Invalid execution setting", str(error), parent=self.root)
             return
 
-        self.btn_run.config(state="disabled")
-        self.btn_run_minimal.config(state="disabled")
+        self._pipeline_running = True
+        for button in (self.btn_run, self.btn_run_minimal):
+            button.config(text="Stop pipeline", state="normal")
         self.progress["value"] = 0
         self.progress_batch["value"] = 0
         self.progress_minimal["value"] = 0
@@ -1181,20 +1192,52 @@ class MainWindow(ThemeMixin):
         logger.info("Starting pipeline for %d input(s)", len(self.input_list))
 
         if self.pipeline_worker is None or not self.pipeline_worker.is_alive():
+            self.stop_request = self.mp_context.Event()
             self.queue = self.mp_context.Queue()
             self.pipeline_commands = self.mp_context.Queue()
             self.pipeline_worker = self.mp_context.Process(
                 target=pipeline_process_worker,
-                args=(self.pipeline_commands, self.queue),
+                args=(self.pipeline_commands, self.queue, self.stop_request),
                 daemon=True,
             )
             self.pipeline_worker.start()
 
+        self.stop_request.clear()
         self.pipeline_commands.put(run_spec)
 
         self.root.after(100, self.check_queue)
 
+    def _force_stop(self):
+        # A terminated process can leave a partially written queue message.
+        self._pipeline_running = False
+        self.pipeline_worker.terminate()
+        self.queue = queue.Queue()
+        self.root.after(100, self._wait_for_stop)
+
+    def _wait_for_stop(self):
+        if self.pipeline_worker.is_alive():
+            self.pipeline_worker.kill()
+            self.root.after(100, self._wait_for_stop)
+            return
+        self.pipeline_worker.join()
+        self.pipeline_worker = None
+        self.pipeline_commands = None
+        self._finish_pipeline_ui()
+
     def _finish_pipeline_ui(self):
+        self._pipeline_running = False
+        if self._stop_timer is not None:
+            self.root.after_cancel(self._stop_timer)
+            self._stop_timer = None
+            self.status_var.set("Pipeline stopped")
+            logger.info("Pipeline stopped")
+            for bar in (self.progress, self.progress_batch, self.progress_minimal):
+                bar.stop()
+                bar["value"] = 0
+            self._validated_steps.clear()
+            self.update_step_display()
+        self.btn_run.config(text="Run pipeline")
+        self.btn_run_minimal.config(text="Run full pipeline")
         self.btn_run.config(state="enabled")
         self.btn_run_minimal.config(state="enabled")
         # The authoritative runtime cache lives in the persistent child
@@ -1297,12 +1340,19 @@ class MainWindow(ThemeMixin):
         logging.getLogger(name).log(levelno, "%s", message)
 
     def check_queue(self):
+        if not self._pipeline_running:
+            return
         max_events_per_tick = 50
 
         try:
             for _ in range(max_events_per_tick):
                 try:
                     event, data = self.queue.get_nowait()
+                    if self._stop_timer is not None:
+                        if event in ("worker_done", "error"):
+                            self._finish_pipeline_ui()
+                            return
+                        continue
                 except queue.Empty:
                     break
 
@@ -1375,7 +1425,6 @@ class MainWindow(ThemeMixin):
 
                 elif event == "pipeline_done":
                     self.progress["value"] = 100
-                    self._finish_pipeline_ui()
 
                 elif event == "batch_done":
                     results = data[0] if data else []
@@ -1386,8 +1435,6 @@ class MainWindow(ThemeMixin):
                     failed_count = sum(r["status"] == "failed" for r in results)
                     self.status_var.set(f"Finished · {partial} partial · {failed_count} failed")
 
-                    self.btn_run.config(state="enabled")
-                    self.btn_run_minimal.config(state="enabled")
 
                     if failed_count or partial:
                         tk.messagebox.showwarning(
@@ -1419,10 +1466,15 @@ class MainWindow(ThemeMixin):
         except Exception:
             logger.exception("Error while processing pipeline UI queue")
 
+        if self._stop_timer is not None and not self.pipeline_worker.is_alive():
+            self.pipeline_worker.join()
+            self.pipeline_worker = None
+            self._finish_pipeline_ui()
+            return
         if self._handle_worker_exit_without_message():
             return
 
-        if self.pipeline_worker is not None:
+        if self._pipeline_running:
             self.root.after(100, self.check_queue)
 
     # -------------------
