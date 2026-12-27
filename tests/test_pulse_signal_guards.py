@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
-from dopplerview.segmentation import pulse_analysis, signal_processing
+from dopplerview.segmentation import pulse_analysis
+from dopplerview.processing.temporal import filtering
+from dopplerview.processing import signals as signal_extraction
 
 
 def test_compute_period_returns_none_for_constant_signal():
@@ -30,20 +32,20 @@ def test_get_pulse_from_mask_rejects_empty_mask():
     video = np.ones((10, 2, 3))
 
     with pytest.raises(ValueError, match="at least one selected pixel"):
-        signal_processing.get_pulse_from_mask(video, np.zeros((2, 3), dtype=bool))
+        signal_extraction.get_pulse_from_mask(video, np.zeros((2, 3), dtype=bool))
 
 
 def test_get_pulse_from_mask_rejects_mismatched_shape():
     video = np.ones((10, 2, 3))
 
     with pytest.raises(ValueError, match="does not match"):
-        signal_processing.get_pulse_from_mask(video, np.ones((3, 2), dtype=bool))
+        signal_extraction.get_pulse_from_mask(video, np.ones((3, 2), dtype=bool))
 
 
 def test_short_pulse_bypasses_zero_phase_filter():
     pulse = np.arange(10, dtype=float)
 
-    filtered = signal_processing.get_filtered_pulse(pulse, 40)
+    filtered = filtering.get_filtered_pulse(pulse, 40)
 
     assert filtered is not pulse
     assert np.array_equal(filtered, pulse)
@@ -51,7 +53,7 @@ def test_short_pulse_bypasses_zero_phase_filter():
 
 def test_filter_rejects_cutoff_at_nyquist_frequency():
     with pytest.raises(ValueError, match="Nyquist"):
-        signal_processing.get_filtered_pulse(np.ones(100), 30, cutoff=15)
+        filtering.get_filtered_pulse(np.ones(100), 30, cutoff=15)
 
 
 def test_short_branch_signal_bypasses_zero_phase_filter():

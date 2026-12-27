@@ -1,5 +1,8 @@
 from dopplerview.pipeline.step import BaseStep, NestedStep
-from dopplerview.segmentation import process_masks, pulse_analysis, signal_processing
+from dopplerview.segmentation import process_masks, pulse_analysis
+from dopplerview.processing.temporal import filtering
+from dopplerview.processing import signals as signal_extraction
+from dopplerview.processing import correlation
 import dopplerview.utils.image_utils as image_utils
 from functools import partial
 
@@ -148,14 +151,14 @@ class ComputeTemporalCuesStep(BaseStep):
 
         if not np.any(pre_artery_mask):
             raise RuntimeError("Cannot compute temporal cues: the preliminary artery mask is empty")
-        arterial_pulse = signal_processing.get_pulse_from_mask(video, pre_artery_mask)
+        arterial_pulse = signal_extraction.get_pulse_from_mask(video, pre_artery_mask)
         venous_pulse = (
-            signal_processing.get_pulse_from_mask(video, pre_vein_mask)
+            signal_extraction.get_pulse_from_mask(video, pre_vein_mask)
             if np.any(pre_vein_mask)
             else np.zeros(video.shape[0], dtype=float)
         )
         choroidal_pulse = (
-            signal_processing.get_pulse_from_mask(video, choroidal_vessel_mask)
+            signal_extraction.get_pulse_from_mask(video, choroidal_vessel_mask)
             if np.any(choroidal_vessel_mask)
             else np.zeros(video.shape[0], dtype=float)
         )
@@ -170,9 +173,9 @@ class ComputeTemporalCuesStep(BaseStep):
 
         sampling_frequency = pulse_analysis.get_effective_sampling_frequency(fs, stride)
 
-        arterial_pulse_filtered = signal_processing.get_filtered_pulse(arterial_pulse, sampling_frequency)
-        venous_pulse_filtered = signal_processing.get_filtered_pulse(venous_pulse, sampling_frequency)
-        choroidal_pulse_filtered = signal_processing.get_filtered_pulse(choroidal_pulse, sampling_frequency)
+        arterial_pulse_filtered = filtering.get_filtered_pulse(arterial_pulse, sampling_frequency)
+        venous_pulse_filtered = filtering.get_filtered_pulse(venous_pulse, sampling_frequency)
+        choroidal_pulse_filtered = filtering.get_filtered_pulse(choroidal_pulse, sampling_frequency)
         ctx.set("pre_arterial_pulse_filtered", arterial_pulse_filtered)
         ctx.set("pre_venous_pulse_filtered", venous_pulse_filtered)
         ctx.set("choroidal_pulse_filtered", choroidal_pulse_filtered)
@@ -210,7 +213,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         # --- Compute correlation map with filtered pulses ---
 
-        correlation_artery = signal_processing.compute_correlation(video_cleaned, arterial_pulse_cleaned)
+        correlation_artery = correlation.compute_correlation(video_cleaned, arterial_pulse_cleaned)
         ctx.set("correlation_M0", correlation_artery)
         ctx.output_manager.output("pulse_analysis", f"correlation map RGB", correlation_artery, "image", options={"blue_gray_red": True, "M0_ff_image": M0_ff_image_cleaned})
 
@@ -229,7 +232,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         LF_M0_ff = ctx.require("LF_M0_ff")
         if LF_M0_ff is not None:
-            correlation_LF_M0_ff = signal_processing.compute_correlation(LF_M0_ff, arterial_pulse_filtered)
+            correlation_LF_M0_ff = correlation.compute_correlation(LF_M0_ff, arterial_pulse_filtered)
             M0_Systole_img, M0_Diastole_img = np.nanmean(LF_M0_ff[sysindexes], axis=0), np.nanmean(LF_M0_ff[diasindexes], axis=0)
             diasys_LF_M0_ff = M0_Systole_img - M0_Diastole_img
         else:
@@ -240,7 +243,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         HF_M0_ff = ctx.require("HF_M0_ff")
         if HF_M0_ff is not None:
-            correlation_HF_M0_ff = signal_processing.compute_correlation(HF_M0_ff, arterial_pulse_filtered)
+            correlation_HF_M0_ff = correlation.compute_correlation(HF_M0_ff, arterial_pulse_filtered)
             M0_Systole_img, M0_Diastole_img = np.nanmean(HF_M0_ff[sysindexes], axis=0), np.nanmean(HF_M0_ff[diasindexes], axis=0)
             diasys_HF_M0_ff = M0_Systole_img - M0_Diastole_img
         else:
@@ -251,7 +254,7 @@ class ComputeTemporalCuesStep(BaseStep):
 
         band_ratio_ff = ctx.require("band_ratio_ff")
         if band_ratio_ff is not None:
-            correlation_band_ratio_ff = signal_processing.compute_correlation(band_ratio_ff, arterial_pulse_filtered)
+            correlation_band_ratio_ff = correlation.compute_correlation(band_ratio_ff, arterial_pulse_filtered)
             M0_Systole_img, M0_Diastole_img = np.nanmean(band_ratio_ff[sysindexes], axis=0), np.nanmean(band_ratio_ff[diasindexes], axis=0)
             diasys_band_ratio_ff = M0_Systole_img - M0_Diastole_img
         else:

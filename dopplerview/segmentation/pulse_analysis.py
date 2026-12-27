@@ -12,7 +12,7 @@ from skimage.measure import label
 from skimage import measure
 from sklearn.cluster import KMeans
 
-from dopplerview.segmentation import signal_processing
+from dopplerview.processing.temporal import filtering
 from dopplerview.utils import image_utils
 
 import logging
@@ -605,7 +605,7 @@ def get_filtered_branch_signals(video, labeled_vessels, sampling_frequency):
             signals[signal_index, :] = filtfilt(b, a, branch_mean)
 
         if moving_window > 1:
-            signals[signal_index, :] = signal_processing.movmean(
+            signals[signal_index, :] = filtering.movmean(
                 signals[signal_index, :], moving_window
             )
 

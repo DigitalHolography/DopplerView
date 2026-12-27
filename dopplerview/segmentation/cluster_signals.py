@@ -3,7 +3,10 @@
 import numpy as np
 from sklearn.cluster import KMeans
 
-from dopplerview.segmentation import process_masks, pulse_analysis, signal_processing
+from dopplerview.segmentation import process_masks, pulse_analysis
+from dopplerview.processing.temporal import filtering
+from dopplerview.processing import signals as signal_extraction
+from dopplerview.processing import correlation
 
 
 def fourier_features_embedding(signals, period):
@@ -37,8 +40,8 @@ def split_arteries(video, labels, frequency, period):
     scores = []
     for cluster in sorted(range(2), key=lambda i: tuple(model.cluster_centers_[i])):
         mask = np.isin(labels, ids[model.labels_ == cluster])
-        pulse = signal_processing.get_pulse_from_mask(video, mask)
-        filtered = signal_processing.get_filtered_pulse(pulse, frequency)
+        pulse = signal_extraction.get_pulse_from_mask(video, mask)
+        filtered = filtering.get_filtered_pulse(pulse, frequency)
         peaks = pulse_analysis.get_nb_of_positive_peaks(filtered, period)
         masks.append(mask)
         scores.append((peaks, np.max(np.gradient(filtered))))
@@ -52,10 +55,10 @@ def split_veins(candidates, retinal, high, low):
     ids = np.unique(labels[labels > 0])
     if not ids.size:
         raise ValueError("No choroidal branches available for alias classification")
-    reference = signal_processing.get_pulse_from_mask(high, retinal.astype(bool))
+    reference = signal_extraction.get_pulse_from_mask(high, retinal.astype(bool))
     bands = []
     for video in (high, low):
-        corr = signal_processing.compute_correlation(video, reference)
+        corr = correlation.compute_correlation(video, reference)
         bands.append([np.nanmean(corr[labels == i]) for i in ids])
 
     # The research thresholds operate on the joint range of both bands.

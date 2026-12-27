@@ -133,7 +133,7 @@ def test_temporal_cues_sets_conditional_outputs_on_short_recording(monkeypatch):
         }
     )
     monkeypatch.setattr(
-        pulse_step_module.signal_processing,
+        pulse_step_module.filtering,
         "get_filtered_pulse",
         lambda pulse, _sampling_frequency: np.asarray(pulse),
     )
@@ -143,7 +143,7 @@ def test_temporal_cues_sets_conditional_outputs_on_short_recording(monkeypatch):
         lambda *_args: 5,
     )
     monkeypatch.setattr(
-        pulse_step_module.signal_processing,
+        pulse_step_module.correlation,
         "compute_correlation",
         lambda input_video, _pulse: np.zeros(input_video.shape[1:]),
     )
