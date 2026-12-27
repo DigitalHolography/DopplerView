@@ -303,7 +303,7 @@ class MainWindow(ThemeMixin):
 
         self.buttons_frame = ttk.Frame(frame)
         self.buttons_frame.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        self.buttons_frame.columnconfigure(6, weight=1)
+        self.buttons_frame.columnconfigure(5, weight=1)
 
         self.btn_load = ttk.Button(
             self.buttons_frame,
@@ -336,19 +336,13 @@ class MainWindow(ThemeMixin):
         self.btn_run.grid(row=0, column=3, padx=(0, 8))
         self.btn_pause = self._pause_button(self.buttons_frame)
         self.btn_pause.grid(row=0, column=4, padx=(0, 8))
-        ttk.Button(
-            self.buttons_frame,
-            text="Logs",
-            command=self.show_logs,
-            style="Toolbar.TButton",
-        ).grid(row=0, column=5)
         self.status_label = ttk.Label(
             self.buttons_frame,
             textvariable=self.status_var,
             style="Muted.TLabel",
             anchor="e",
         )
-        self.status_label.grid(row=0, column=6, sticky="e", padx=(12, 0))
+        self.status_label.grid(row=0, column=5, sticky="e", padx=(12, 0))
         self.config_path_label = ttk.Label(
             self.buttons_frame,
             textvariable=self.config_path,
