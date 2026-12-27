@@ -173,6 +173,8 @@ def test_temporal_cues_sets_conditional_outputs_on_short_recording(monkeypatch):
         ctx.get("pre_arterial_pulse_cleaned"),
         ctx.get("pre_arterial_pulse_filtered"),
     )
+    np.testing.assert_array_equal(ctx.get("retained_frame_indices"), np.arange(len(video)))
+    assert ctx.get("beat_selection_status") == "too_few_periods"
     assert ctx.get("correlation_LF_M0_ff") is None
     assert ctx.get("correlation_HF_M0_ff") is None
     assert ctx.get("correlation_band_ratio_ff") is None

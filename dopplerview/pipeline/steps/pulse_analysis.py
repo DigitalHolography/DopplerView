@@ -7,6 +7,7 @@ import numpy as np
 
 class PulseAnalysisStep(NestedStep):
     name = "pulse_analysis"
+    fingerprint_schema_version = 3  # Align all temporal maps to the accepted M0 frames.
 
     def __init__(self):
         self.substeps = [
@@ -131,7 +132,14 @@ class ComputeTemporalCuesStep(BaseStep):
         "HF_M0_ff",
         "band_ratio_ff",
     }
-    produces = {"correlation_M0", "diasys_image", "pre_arterial_pulse", "choroidal_pulse", "pre_arterial_pulse_filtered", "choroidal_pulse_filtered", "pre_arterial_pulse_cleaned", "pre_venous_pulse", "pre_venous_pulse_filtered", "M0_ff_image_cleaned", "beat_period", "systole_image", "diastole_image", "systole_index_list", "correlation_LF_M0_ff", "correlation_HF_M0_ff", "correlation_band_ratio_ff", "diasys_LF_M0_ff", "diasys_HF_M0_ff", "diasys_band_ratio_ff"}
+    produces = {
+        "retained_frame_indices", "beat_selection_status", "beat_period",
+        "pre_arterial_pulse", "pre_arterial_pulse_filtered", "pre_arterial_pulse_cleaned",
+        "choroidal_pulse", "choroidal_pulse_filtered", "pre_venous_pulse", "pre_venous_pulse_filtered",
+        "M0_ff_image_cleaned", "systole_image", "diastole_image", "systole_index_list",
+        "correlation_M0", "correlation_LF_M0_ff", "correlation_HF_M0_ff", "correlation_band_ratio_ff",
+        "diasys_image", "diasys_LF_M0_ff", "diasys_HF_M0_ff", "diasys_band_ratio_ff",
+    }
     name = "temporal_cues"
 
     def _relevant_config(self, ctx):
@@ -189,21 +197,38 @@ class ComputeTemporalCuesStep(BaseStep):
         bpm = 60 / beat_period_time
         self.logger.info(f"    - Arterial heartbeat period: {beat_period_time:.2f} seconds ({beat_period_frames} frames) -> {bpm:.2f} bpm.")
 
-        if len(arterial_pulse_filtered) // beat_period_frames < 3 :
-            self.logger.warning(f"    - Not enough beats detected in arterial pulse for reliable outlier removal (only {len(arterial_pulse_filtered) // beat_period_frames} beat(s) detected). Skipping beat cleaning.")
-            arterial_pulse_cleaned = arterial_pulse_filtered
-            video_cleaned = video
+        frame_count = len(arterial_pulse_filtered)
+        retained = np.arange(frame_count)
+        status = "too_few_periods"
+        if frame_count // beat_period_frames < 3:
+            self.logger.warning("Fewer than three estimated periods. Skipping beat cleaning.")
         else:
-            arterial_pulse_cleaned, video_cleaned, beat_signal, median_beat, peaks = pulse_analysis.remove_bad_beats_on_video(arterial_pulse_filtered, video, beat_period_frames, threshold=0.8)
-            ctx.output_manager.output("pulse_analysis", f"outlier removal", (arterial_pulse_filtered, beat_signal), "signal", options={"multiple_signals": True, "legend": ["Original Signal", "beat signal"]})
-            ctx.output_manager.output("pulse_analysis", f"median beat", median_beat, "signal")
-            ctx.output_manager.output("pulse_analysis", f"peaks", (arterial_pulse_filtered, peaks), "signal", options={"scatter": True})
-            if (len(arterial_pulse_filtered) - len(arterial_pulse_cleaned)) > (len(arterial_pulse_filtered) / 2):
-                self.logger.info(f"    - Outlier frames removal cancelled, as it would remove {len(arterial_pulse_filtered) - len(arterial_pulse_cleaned)}/{len(arterial_pulse_filtered)} frames.")
-                arterial_pulse_cleaned, video_cleaned = arterial_pulse_filtered, video  # Revert to original if too many frames would be removed
-            else: 
-                self.logger.info(f"    - Removed {len(arterial_pulse_filtered) - len(arterial_pulse_cleaned)} frames due to low correlation with median arterial pulse beat pattern")
+            selection = pulse_analysis.select_beat_frames(
+                arterial_pulse_filtered, beat_period_frames, threshold=0.8
+            )
+            ctx.output_manager.output(
+                "pulse_analysis", "outlier removal",
+                (arterial_pulse_filtered, selection.beat_signal), "signal",
+                options={"multiple_signals": True, "legend": ["Original Signal", "beat signal"]},
+            )
+            ctx.output_manager.output("pulse_analysis", "median beat", selection.median_beat, "signal")
+            ctx.output_manager.output(
+                "pulse_analysis", "peaks", (arterial_pulse_filtered, selection.peaks),
+                "signal", options={"scatter": True},
+            )
+            if len(selection.frame_indices) * 2 < frame_count:
+                status = "would_remove_over_half"
+            else:
+                retained = selection.frame_indices
+                status = selection.status
 
+        self.logger.info("Beat selection %s retained %d/%d frames.", status, len(retained), frame_count)
+        ctx.set("retained_frame_indices", retained)
+        ctx.set("beat_selection_status", status)
+        # All bypasses retain every frame in order. Avoid copying entire videos in this case.
+        selection_index = retained if len(retained) < frame_count else slice(None)
+        video_cleaned = video[selection_index]
+        arterial_pulse_cleaned = arterial_pulse_filtered[selection_index]
         ctx.set("pre_arterial_pulse_cleaned", arterial_pulse_cleaned)
         M0_ff_image_cleaned = image_utils.normalize_to_uint8(np.mean(video_cleaned, axis=0))
         ctx.set("M0_ff_image_cleaned", M0_ff_image_cleaned)
@@ -225,37 +250,20 @@ class ComputeTemporalCuesStep(BaseStep):
         ctx.set("systole_image", systole)
         ctx.set("diastole_image", diastole)
 
-        # --- Repeat for LF_M0_ff, HF_M0_ff, and band_ratio_ff if they exist in the context ---
-
-        LF_M0_ff = ctx.require("LF_M0_ff")
-        if LF_M0_ff is not None:
-            correlation_LF_M0_ff = signal_processing.compute_correlation(LF_M0_ff, arterial_pulse_filtered)
-            M0_Systole_img, M0_Diastole_img = np.nanmean(LF_M0_ff[sysindexes], axis=0), np.nanmean(LF_M0_ff[diasindexes], axis=0)
-            diasys_LF_M0_ff = M0_Systole_img - M0_Diastole_img
-        else:
-            correlation_LF_M0_ff = None
-            diasys_LF_M0_ff = None
-        ctx.set("correlation_LF_M0_ff", correlation_LF_M0_ff)
-        ctx.set("diasys_LF_M0_ff", diasys_LF_M0_ff)
-
-        HF_M0_ff = ctx.require("HF_M0_ff")
-        if HF_M0_ff is not None:
-            correlation_HF_M0_ff = signal_processing.compute_correlation(HF_M0_ff, arterial_pulse_filtered)
-            M0_Systole_img, M0_Diastole_img = np.nanmean(HF_M0_ff[sysindexes], axis=0), np.nanmean(HF_M0_ff[diasindexes], axis=0)
-            diasys_HF_M0_ff = M0_Systole_img - M0_Diastole_img
-        else:
-            correlation_HF_M0_ff = None
-            diasys_HF_M0_ff = None
-        ctx.set("correlation_HF_M0_ff", correlation_HF_M0_ff)
-        ctx.set("diasys_HF_M0_ff", diasys_HF_M0_ff)
-
-        band_ratio_ff = ctx.require("band_ratio_ff")
-        if band_ratio_ff is not None:
-            correlation_band_ratio_ff = signal_processing.compute_correlation(band_ratio_ff, arterial_pulse_filtered)
-            M0_Systole_img, M0_Diastole_img = np.nanmean(band_ratio_ff[sysindexes], axis=0), np.nanmean(band_ratio_ff[diasindexes], axis=0)
-            diasys_band_ratio_ff = M0_Systole_img - M0_Diastole_img
-        else:
-            correlation_band_ratio_ff = None
-            diasys_band_ratio_ff = None
-        ctx.set("correlation_band_ratio_ff", correlation_band_ratio_ff)
-        ctx.set("diasys_band_ratio_ff", diasys_band_ratio_ff)
+        # Phase offsets are relative to the compacted M0 video. Apply the same
+        # selection to each band before computing correlations and phase means.
+        for key in ("LF_M0_ff", "HF_M0_ff", "band_ratio_ff"):
+            band = ctx.require(key)
+            correlation = difference = None
+            if band is not None:
+                if band.shape != video.shape:
+                    raise ValueError(f"{key} shape {band.shape} must match M0 video {video.shape}")
+                selected_band = band[selection_index]
+                correlation = signal_processing.compute_correlation(selected_band, arterial_pulse_cleaned)
+                difference = (
+                    np.nanmean(selected_band[sysindexes], axis=0)
+                    - np.nanmean(selected_band[diasindexes], axis=0)
+                )
+                del selected_band
+            ctx.set(f"correlation_{key}", correlation)
+            ctx.set(f"diasys_{key}", difference)

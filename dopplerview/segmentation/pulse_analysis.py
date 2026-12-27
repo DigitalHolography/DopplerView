@@ -2,6 +2,8 @@
 Pulse analysis module for analyzing temporal pulsatility in vessels
 """
 
+from typing import NamedTuple
+
 import numpy as np
 from scipy.signal import butter, filtfilt, find_peaks, savgol_filter,detrend
 from scipy.ndimage import gaussian_filter1d
@@ -263,59 +265,62 @@ def remove_bad_beats(signal, beat_period, threshold=0.5):
 
     return signal[keep_samples], beat_signal[keep_samples], correlations
 
-def remove_bad_beats_on_video(signal, video, beat_period, threshold=0.5, distance_tolerance=0.8, use_peaks=True):
-    """Remove frames on the video corresponding to bad beats from the signal based on correlation with the average beat."""
+
+class BeatSelection(NamedTuple):
+    frame_indices: np.ndarray
+    beat_signal: np.ndarray
+    median_beat: np.ndarray
+    peaks: np.ndarray
+    status: str
+
+
+def select_beat_frames(signal, beat_period, threshold=0.5, distance_tolerance=0.8, use_peaks=True):
+    """Select original frame IDs once for every video sharing this pulse."""
     signal = np.asarray(signal)
-    video = np.asarray(video)
-    if video.shape[0] != signal.size:
-        raise ValueError("video and signal must have the same temporal length")
+    if signal.ndim != 1:
+        raise ValueError("signal must be one-dimensional")
     if use_peaks:
-        signal_length = len(signal)
         peaks = get_peaks(signal, beat_period, distance_tolerance=distance_tolerance)
-        if peaks.size < 2:
-            return (
-                signal.copy(),
-                video.copy(),
-                signal.copy(),
-                np.empty(0, dtype=float),
-                peaks,
-            )
-        beats = get_beats(signal, peaks, target_len=signal_length)
-        median_beat = np.nanmedian(beats, axis=0)
+        beats = get_beats(signal, peaks, target_len=signal.size)
     else:
         beats = get_cycle_templates(signal, beat_period)
-        if beats.shape[0] == 0:
-            return (
-                signal.copy(),
-                video.copy(),
-                signal.copy(),
-                np.empty(0, dtype=float),
-                np.empty(0, dtype=int),
-            )
         peaks = np.arange(beats.shape[0] + 1, dtype=int) * int(beat_period)
-        median_beat = np.nanmedian(beats, axis=0)
+        if beats.shape[0] == 0:
+            peaks = np.empty(0, dtype=int)
 
-    # Compute correlation of each beat with the average beat
+    if beats.shape[0] == 0:
+        return BeatSelection(
+            np.arange(signal.size), signal.copy(), np.empty(0, dtype=float), peaks, "no_complete_beats"
+        )
+
+    median_beat = np.nanmedian(beats, axis=0)
     correlations = np.array([
         _safe_beat_correlation(beat, median_beat) for beat in beats
     ])
     good_beats_mask = correlations > threshold
     if not np.any(good_beats_mask):
-        return signal.copy(), video.copy(), signal.copy(), median_beat, peaks
+        return BeatSelection(
+            np.arange(signal.size), signal.copy(), median_beat, peaks, "all_beats_rejected"
+        )
 
-    # Create a cleaned signal by keeping only good beats
     beat_signal = get_pseudo_signal(median_beat, peaks, len(signal))
     mask_signal = np.zeros(signal.shape, dtype=bool)
-    for i, is_good in enumerate(good_beats_mask):
-        if is_good:
-            start, end = max(peaks[i]-10,0), peaks[i + 1] # keep the beat and a small window before the peak to capture the systolic upstroke
+    for i in np.flatnonzero(good_beats_mask):
+        # Keep the existing ten-frame pre-peak window for the systolic upstroke.
+        mask_signal[max(peaks[i] - 10, 0):peaks[i + 1]] = True
 
-            mask_signal[start:end] = True
+    return BeatSelection(np.flatnonzero(mask_signal), beat_signal, median_beat, peaks, "applied")
 
-    cleaned_video = video[mask_signal]
-    cleaned_signal = signal[mask_signal]
 
-    return cleaned_signal, cleaned_video, beat_signal, median_beat, peaks
+def remove_bad_beats_on_video(signal, video, beat_period, threshold=0.5, distance_tolerance=0.8, use_peaks=True):
+    """Return the historical five outputs for callers processing one video."""
+    signal = np.asarray(signal)
+    video = np.asarray(video)
+    if video.shape[0] != signal.size:
+        raise ValueError("video and signal must have the same temporal length")
+    selection = select_beat_frames(signal, beat_period, threshold, distance_tolerance, use_peaks)
+    indices = selection.frame_indices
+    return signal[indices], video[indices], selection.beat_signal, selection.median_beat, selection.peaks
 
 
 # Backward compatibility for notebooks that used the accidental duplicated
