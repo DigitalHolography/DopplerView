@@ -32,7 +32,8 @@ class PipelineDefinition:
     @classmethod
     def default(cls) -> "PipelineDefinition":
         from dopplerview.pipeline.steps.arterial_waveform_analysis import ArterialWaveformAnalysisStep
-        from dopplerview.pipeline.steps.av_segmentation import ChoroidalAVSegmentationStep, RetinalAVSegmentationStep
+        from dopplerview.pipeline.steps.choroidal_av_segmentation import ChoroidalAVSegmentationStep
+        from dopplerview.pipeline.steps.retinal_av_segmentation import RetinalAVSegmentationStep
         from dopplerview.pipeline.steps.eye_laterality_classification import EyeLateralityClassificationStep
         from dopplerview.pipeline.steps.optic_disc import OpticDiscSegmentationStep
         from dopplerview.pipeline.steps.preprocess import PreprocessStep

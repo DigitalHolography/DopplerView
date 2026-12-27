@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from dopplerview.pipeline.steps.av_segmentation import ChoroidalAVSegmentationStep
+from dopplerview.pipeline.steps.choroidal_av_segmentation import ChoroidalAVSegmentationStep
 from dopplerview.utils.shared_executor import SharedExecutor
 
 
