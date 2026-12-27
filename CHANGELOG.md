@@ -3,6 +3,12 @@
 ## 1.9.0
 * Add clustering-based choroidal artery/vein segmentation
 * Refactorization of the code
+* GUI
+    * Add previews for optic disc and choroidal masks
+    * Enable selection and preview of all inputs
+    * Add preview in minimal ui
+    * Enable the pausing/resuming/stopping of the pipeline
+
 
 ## 1.8.2
 * Continue running independent DAG steps after a failure
