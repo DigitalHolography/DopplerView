@@ -1,5 +1,7 @@
 from dopplerview.pipeline.step import BaseStep
-import dopplerview.segmentation.process_masks as process_masks
+from dopplerview.processing.spatial import components
+from dopplerview.processing.spatial import geometry
+from dopplerview.segmentation import vessels
 from dopplerview.cardiac import templates
 import dopplerview.segmentation.cluster_signals as cluster_signals
 from skimage.morphology import dilation, opening, disk
@@ -43,7 +45,7 @@ class RetinalAVSegmentationStep(BaseStep):
 
         params = ctx.dopplerview_config["Mask"]
 
-        clean_mask = process_masks.clean_vessel_mask(
+        clean_mask = vessels.clean_vessel_mask(
             raw_mask,
             image_shape=raw_mask.shape,
             optic_disc_center=optic_disc_center,
@@ -95,7 +97,7 @@ class ChoroidalAVSegmentationStep(BaseStep):
 
         diaphragm_radius = params.get("DiaphragmRadius", 0.45)
         h, w = raw_mask.shape
-        mask_diaphragm = process_masks.disk_mask(h, w, diaphragm_radius)
+        mask_diaphragm = geometry.disk_mask(h, w, diaphragm_radius)
 
         clean_mask = raw_mask & mask_diaphragm
 
@@ -148,7 +150,7 @@ class ChoroidalAVSegmentationStep(BaseStep):
         # Get artery and vein masks based on clustering of the choroidal vessel signals.
         # We begin by clustering the signals using their fourier features, allowing to identify arteries.
         # Then, we distinguish between veins and aliased arteries based on their correlation with the retinal arteries in the M0 and high frequency signals. Indeed, although both are anti-correlated with the retinal arteries, aliased arteries are dominant in the high frequency signal, while veins are not.
-        vessels = ctx.require("choroidal_vessel_mask").astype(bool)
+        vessel_mask = ctx.require("choroidal_vessel_mask").astype(bool)
         center = ctx.get("optic_disc_center")
         video = ctx.require("M0_ff_video")
         high = ctx.require("HF_M0_ff")
@@ -159,9 +161,9 @@ class ChoroidalAVSegmentationStep(BaseStep):
 
         labels = None
         if center is not None:
-            labels, _ = process_masks.get_labeled_vessels(vessels, x_center=center[0], y_center=center[1])
+            labels, _ = vessels.get_labeled_vessels(vessel_mask, x_center=center[0], y_center=center[1])
         if labels is None or np.unique(labels[labels > 0]).size < 2:
-            labels, _ = process_masks.get_labeled_vessels(vessels, mask_optic_disc=False)
+            labels, _ = vessels.get_labeled_vessels(vessel_mask, mask_optic_disc=False)
 
         config = ctx.holodoppler_config
         frequency = templates.get_effective_sampling_frequency(
@@ -191,25 +193,25 @@ class ChoroidalAVSegmentationStep(BaseStep):
 
         self.logger.info("    - Identifying choroidal aliased arteries with -0.2 correlation threshold in high frequency signal and -0.25 for M0 correlation.")
         pre_aliased_arteries = corr_HF < -0.2   # Identify aliased arteries based on high frequency correlation
-        connected_arteries = process_masks.connect_components(
+        connected_arteries = components.connect_components(
             pre_aliased_arteries,
             max_distance=5,
             executor=ctx.parallel,
         )  # Connect disconnected aliased arteries that are close to each other
         large_arteries = opening(connected_arteries, disk(2))
         anti_correlated_vessels = corr_M0 < -0.25
-        aliased_arteries = process_masks.keep_connected_components(anti_correlated_vessels, large_arteries) # Keep only the vessels that are connected to the aliased arteries
+        aliased_arteries = components.keep_connected_components(anti_correlated_vessels, large_arteries) # Keep only the vessels that are connected to the aliased arteries
         choroidal_aliased_artery_mask = aliased_arteries & ~retinal_vessel_mask  # Remove retinal vessels
 
         self.logger.info("    - Identifying choroidal veins with -0.15 correlation threshold in M0 signal.")
         pre_veins = corr_M0 < -0.15
-        veins = process_masks.keep_connected_components(pre_veins, aliased_arteries, negative=True)   # Remove aliased arteries from the vein mask
-        veins = process_masks.remove_small_vessels(label(veins), min_size=10) > 0
+        veins = components.keep_connected_components(pre_veins, aliased_arteries, negative=True)   # Remove aliased arteries from the vein mask
+        veins = vessels.remove_small_vessels(label(veins), min_size=10) > 0
         choroidal_vein_mask = veins & ~retinal_vessel_mask  # Remove retinal vessels
 
         self.logger.info("    - Identifying choroidal arteries with 0.12 correlation threshold in M0 signal.")
         arteries = corr_M0 > 0.12
-        arteries = process_masks.remove_small_vessels(label(arteries), min_size=10) > 0
+        arteries = vessels.remove_small_vessels(label(arteries), min_size=10) > 0
         choroidal_artery_mask = arteries & ~retinal_vessel_mask  # Remove retinal vessels
 
         return choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask

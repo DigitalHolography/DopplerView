@@ -3,7 +3,7 @@
 import numpy as np
 from sklearn.cluster import KMeans
 
-from dopplerview.segmentation import process_masks
+from dopplerview.segmentation import vessels
 from dopplerview.cardiac import beats
 from dopplerview.cardiac import branches
 from dopplerview.cardiac.templates import get_cycle_template
@@ -54,7 +54,7 @@ def split_arteries(video, labels, frequency, period):
 
 
 def split_veins(candidates, retinal, high, low):
-    labels, _ = process_masks.get_labeled_vessels(candidates, mask_optic_disc=True)
+    labels, _ = vessels.get_labeled_vessels(candidates, mask_optic_disc=True)
     ids = np.unique(labels[labels > 0])
     if not ids.size:
         raise ValueError("No choroidal branches available for alias classification")

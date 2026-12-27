@@ -1,6 +1,7 @@
 from dopplerview.pipeline.step import BaseStep
 from abc import abstractmethod
-from dopplerview.segmentation.process_masks import clean_vessel_mask, disk_mask
+from dopplerview.processing.spatial.geometry import disk_mask
+from dopplerview.segmentation.vessels import clean_vessel_mask
 import numpy as np
 from skimage.filters import frangi
 

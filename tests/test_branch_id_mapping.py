@@ -1,6 +1,5 @@
 import numpy as np
 
-from dopplerview.segmentation import process_masks
 from dopplerview.cardiac import branches
 from dopplerview.segmentation import pre_masks
 
