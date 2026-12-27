@@ -300,6 +300,8 @@ class MainWindow(ThemeMixin):
         self.btn_run_minimal.grid(row=0, column=0, padx=(0, 8))
         self.btn_pause_minimal = self._pause_button(controls)
         self.btn_pause_minimal.grid(row=0, column=1)
+        self.btn_follow_minimal = self._follow_button(controls)
+        self.btn_follow_minimal.grid(row=0, column=2, padx=(8, 0))
 
         progress_frame = ttk.Frame(container)
         progress_frame.grid(row=4, column=0, sticky="ew")
@@ -389,6 +391,8 @@ class MainWindow(ThemeMixin):
 
         self.input_panel.columnconfigure(0, weight=1)
         self.input_panel.rowconfigure(0, weight=1)
+        self.btn_follow = self._follow_button(self.input_panel)
+        self.btn_follow.grid(row=1, column=0, sticky="e", pady=(6, 0))
         list_container = ttk.Frame(self.input_panel)
         list_container.grid(row=0, column=0, sticky="nsew")
         list_container.columnconfigure(0, weight=1)
@@ -911,10 +915,24 @@ class MainWindow(ThemeMixin):
             style = "Step.TCheckbutton"
         cb.configure(style=style)
 
+    def _follow_button(self, parent):
+        return ttk.Button(parent, text="Follow current input", state="disabled",
+                          command=self.follow_current_input)
+
+    def _set_follow_current(self, enabled):
+        self._follow_current = enabled
+        can_follow = self._pipeline_running and not enabled and self._stop_timer is None
+        for button in (self.btn_follow, self.btn_follow_minimal):
+            button.configure(state="normal" if can_follow else "disabled")
+
+    def follow_current_input(self):
+        self._set_follow_current(True)
+        self._select_input(self.measure_index)
+
     def _on_input_selected(self, event):
         selection = event.widget.curselection()
         if selection:
-            self._follow_current = False
+            self._set_follow_current(False)
             self._select_input(selection[0])
 
     def _select_input(self, index):
@@ -1179,6 +1197,7 @@ class MainWindow(ThemeMixin):
                 self._set_pause_state(None)
                 self.stop_request.set()
                 self._stop_timer = self.root.after(3000, self._force_stop)
+                self._set_follow_current(False)
             return
         steps = self.get_selected_steps()
         self.run_pipelines(steps=steps)
@@ -1262,7 +1281,8 @@ class MainWindow(ThemeMixin):
             InputProgress(path, steps={name: {"status": "not_executed"} for name in self.step_vars})
             for path in run_spec["input_list"]
         ]
-        self._follow_current = True
+        self.measure_index = 0
+        self._set_follow_current(True)
         self.minimal_results.grid()
         self.minimal_results.master.columnconfigure(1, weight=2)
         self._select_input(0)
@@ -1315,6 +1335,7 @@ class MainWindow(ThemeMixin):
                 record.interrupt("stopped" if self._stop_timer is not None else "failed")
         self._set_pause_state(None)
         self._pipeline_running = False
+        self._set_follow_current(False)
         if self._stop_timer is not None:
             self.root.after_cancel(self._stop_timer)
             self._stop_timer = None
