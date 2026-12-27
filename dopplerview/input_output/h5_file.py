@@ -94,6 +94,7 @@ def _band_paths(h5, generic_band_names):
         return generic_band_names
 
     videos = []
+    legacy_videos = []
     wrong_rank = None
     for name in h5:
         if not _BAND_NAME.fullmatch(name):
@@ -104,7 +105,10 @@ def _band_paths(h5, generic_band_names):
         if band.ndim != 3:
             wrong_rank = name
             continue
-        videos.append((_band_bounds(name), name))
+        # Do not let an unindexed legacy dataset change the selected pair.
+        candidates = videos if name.count("_") == 3 else legacy_videos
+        candidates.append((_band_bounds(name), name))
+    videos = videos or legacy_videos
     if len(videos) < 2:
         if wrong_rank is not None:
             raise ValueError(f"HD /{wrong_rank} is not a 3-D frequency-band video.")

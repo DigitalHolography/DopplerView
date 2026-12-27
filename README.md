@@ -110,7 +110,8 @@ without bands. Choroidal artery/vein segmentation still requires HF evidence.
 
 Legacy inputs may provide `LF_M0` and `HF_M0`. Otherwise the reader chooses
 the lowest and highest numeric `(start_Hz, end_Hz)` pairs from
-`band_<index>_<start>_<end>` or `band_<start>_<end>` videos. Index order,
+`band_<index>_<start>_<end>` videos. Unindexed `band_<start>_<end>` videos
+are used only when there are no indexed videos. Index order,
 projections and ratios do not determine the pair. Duplicate extreme ranges
 require explicit roles.
 

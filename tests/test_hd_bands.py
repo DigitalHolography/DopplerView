@@ -115,3 +115,16 @@ def test_old_band_cache_is_invalidated(hd, fake_context_factory):
     old_step.fingerprint_schema_version = 2
     ctx.metadata["step_hashes"][step.name] = old_step.fingerprint(ctx)
     assert DAGEngine([step])._should_run(step, ctx)
+
+
+@pytest.mark.parametrize("names", [
+    ("LF_M0", "HF_M0", LOW, HIGH),
+    (LOW, HIGH, "band_0_999", "band_30000_40000"),
+])
+def test_legacy_pair_naming_schemes_are_never_mixed(hd, names):
+    with h5py.File(hd, "a") as h5:
+        for index, name in enumerate(names):
+            h5[name] = np.full(SHAPE, index)
+    *_, low, high = ReadMomentsStep().read_hdf5(hd)
+    np.testing.assert_array_equal(low, 0)
+    np.testing.assert_array_equal(high, 1)
