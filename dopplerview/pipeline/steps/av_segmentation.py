@@ -1,5 +1,7 @@
 from dopplerview.pipeline.step import BaseStep
 import dopplerview.segmentation.process_masks as process_masks
+import dopplerview.segmentation.pulse_analysis as pa
+import dopplerview.segmentation.cluster_signals as cluster_signals
 from skimage.morphology import dilation, opening, disk
 from skimage.measure import label
 import numpy as np
@@ -74,12 +76,19 @@ class RetinalAVSegmentationStep(BaseStep):
         ctx.output_manager.save_overlay(self.name, "av_overlay_cleaned", ctx.require("M0_ff_image_cleaned"), [artery_mask_clean, vein_mask_clean])
 
 class ChoroidalAVSegmentationStep(BaseStep):
-    requires = {"M0_ff_video", "M0_ff_image_cleaned", "HF_M0_FF", "retinal_artery_mask", "retinal_vein_mask", "correlation_M0", "correlation_HF_M0_ff", "optic_disc_center"}
+    requires = {"M0_ff_video", "M0_ff_image_cleaned", "HF_M0_ff", "LF_M0_ff",
+                "retinal_artery_mask", "retinal_vein_mask", "correlation_M0",
+                "correlation_HF_M0_ff", "optic_disc_center", "choroidal_vessel_mask", "beat_period"}
     produces = {"choroidal_artery_mask", "choroidal_vein_mask", "choroidal_aliased_artery_mask", "choroidal_artery_mask_clean", "choroidal_vein_mask_clean", "choroidal_aliased_artery_mask_clean"}
     name = "choroidal_artery_vein_segmentation"
 
     def _relevant_config(self, ctx):
-        return {}
+        return {
+            "ChoroidalSegmentationMethod": ctx.dopplerview_config["Mask"].get(
+                "ChoroidalSegmentationMethod", "clustering"),
+            "sampling_freq": ctx.holodoppler_config.get("sampling_freq", 37037),
+            "batch_stride": ctx.holodoppler_config.get("batch_stride", 256),
+        }
     
     def clean_vessel_mask(self, raw_mask, ctx):
         params = ctx.dopplerview_config["Mask"]
@@ -127,6 +136,41 @@ class ChoroidalAVSegmentationStep(BaseStep):
         return np.zeros_like(ctx.require("M0_ff_image_cleaned"), dtype=np.uint8)
 
     def get_masks(self, ctx):
+        method = ctx.dopplerview_config["Mask"].get("ChoroidalSegmentationMethod", "threshold")
+        self.logger.info("Choroidal segmentation method: %s", method)
+        if method == "clustering":
+            return self.get_masks_cluster(ctx)
+        if method == "threshold":
+            return self.get_masks_threshold(ctx)
+        raise ValueError(f"Unknown ChoroidalSegmentationMethod: {method}")
+
+    def get_masks_cluster(self, ctx):
+        # Get artery and vein masks based on clustering of the choroidal vessel signals.
+        # We begin by clustering the signals using their fourier features, allowing to identify arteries.
+        # Then, we distinguish between veins and aliased arteries based on their correlation with the retinal arteries in the M0 and high frequency signals. Indeed, although both are anti-correlated with the retinal arteries, aliased arteries are dominant in the high frequency signal, while veins are not.
+        vessels = ctx.require("choroidal_vessel_mask").astype(bool)
+        center = ctx.get("optic_disc_center")
+        video = ctx.require("M0_ff_video")
+        high = ctx.require("HF_M0_ff")
+        low = ctx.require("LF_M0_ff")
+        for name, band in (("HF", high), ("LF", low)):
+            if band is None or band.shape != video.shape or not np.isfinite(band).any():
+                raise ValueError(f"Choroidal clustering requires a usable {name} band matching M0")
+
+        labels = None
+        if center is not None:
+            labels, _ = process_masks.get_labeled_vessels(vessels, x_center=center[0], y_center=center[1])
+        if labels is None or np.unique(labels[labels > 0]).size < 2:
+            labels, _ = process_masks.get_labeled_vessels(vessels, mask_optic_disc=False)
+
+        config = ctx.holodoppler_config
+        frequency = pa.get_effective_sampling_frequency(
+            config.get("sampling_freq", 37037), config.get("batch_stride", 256))
+        arteries, candidates = cluster_signals.split_arteries(video, labels, frequency, ctx.require("beat_period"))
+        aliased, veins = cluster_signals.split_veins(candidates, ctx.require("retinal_artery_mask"), high, low)
+        return arteries, veins, aliased
+
+    def get_masks_threshold(self, ctx):
         # Get artery and vein masks based on the correlation of the M0 and its high frequencies with the retinal aterial signal.
         # The choroidal vessels can be identified as three types:
         # - arteries with positive correlation with the retinal arteries
@@ -171,8 +215,6 @@ class ChoroidalAVSegmentationStep(BaseStep):
         return choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask
     
     def run(self, ctx):
-        # Implement choroidal artery vein segmentation logic based on ctx and self.dopplerview_config
-        # For now, we will just set empty masks as placeholders
         choroidal_artery_mask, choroidal_vein_mask, choroidal_aliased_artery_mask = self.get_masks(ctx)
 
         ctx.set("choroidal_artery_mask", choroidal_artery_mask)
