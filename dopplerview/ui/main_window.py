@@ -267,26 +267,16 @@ class MainWindow(ThemeMixin):
         minimal_scrollbar.grid(row=0, column=1, sticky="ns")
         self.minimal_input_listbox.config(yscrollcommand=minimal_scrollbar.set)
 
-        self.minimal_results = ttk.Frame(drop_frame)
-        self.minimal_results.grid(row=2, column=1, sticky="nsew", padx=(8, 0))
-        self.minimal_results.columnconfigure(0, weight=1)
-        self.minimal_results.rowconfigure(0, weight=1)
-        self.minimal_preview = ttk.Label(self.minimal_results, anchor="center", text="No preview yet")
-        self.minimal_preview.grid(row=0, column=0, sticky="nsew")
-        self.minimal_preview.bind("<Configure>", self._schedule_preview_resize)
-        self.minimal_steps = ttk.Treeview(
-            self.minimal_results, columns=("step", "result"), show="headings", height=4,
-            selectmode="none",
+        # Keep the image's requested size independent of the grid allocation.
+        self.minimal_preview_frame = ttk.Frame(drop_frame)
+        self.minimal_preview_frame.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(8, 0))
+        self.minimal_preview = ttk.Label(
+            self.minimal_preview_frame, anchor="center", text="No preview yet", padding=0
         )
-        self.minimal_steps.heading("step", text="Step")
-        self.minimal_steps.heading("result", text="Result")
-        self.minimal_steps.column("step", width=120, minwidth=60)
-        self.minimal_steps.column("result", width=85, minwidth=60)
-        self.minimal_steps.grid(row=0, column=1, sticky="nsew")
-        scroll = ttk.Scrollbar(self.minimal_results, command=self.minimal_steps.yview)
-        scroll.grid(row=0, column=2, sticky="ns")
-        self.minimal_steps.configure(yscrollcommand=scroll.set)
-        self.minimal_results.grid_remove()
+        self.minimal_preview.place(relwidth=1, relheight=1)
+        self.minimal_preview.bind("<Configure>", self._schedule_preview_resize)
+        drop_frame.bind("<Configure>", self._schedule_preview_resize)
+        self.minimal_preview_frame.grid_remove()
 
         controls = ttk.Frame(container)
         controls.grid(row=3, column=0, pady=(0, 14))
@@ -958,23 +948,16 @@ class MainWindow(ThemeMixin):
             self.update_step_color(name, "idle")
 
     def update_step_display(self):
-        results = None
+        results = {}
         if self.selected_input is not None and self.selected_input < len(self.input_progress):
             results = self.input_progress[self.selected_input].steps
 
         for step, cb in self.step_checkboxes.items():
-            status = (results or {}).get(step, {}).get("status", "not_executed")
+            status = results.get(step, {}).get("status", "not_executed")
             if status == "not_executed" and not self.step_vars[step].get():
                 cb.configure(style="Inactive.Step.TCheckbutton")
             else:
                 self.update_step_color(step, status)
-
-            if results is not None:
-                label = "Not run" if status == "not_executed" else status.capitalize()
-                if self.minimal_steps.exists(step):
-                    self.minimal_steps.set(step, "result", label)
-                else:
-                    self.minimal_steps.insert("", "end", iid=step, values=(step.replace("_", " ").title(), label))
 
     def load_input(self, folders):
         # self.input_folder.set(folders)
@@ -985,8 +968,8 @@ class MainWindow(ThemeMixin):
         self.input_list.clear()
         self.input_progress.clear()
         self.selected_input = None
-        self.minimal_results.grid_remove()
-        self.minimal_results.master.columnconfigure(1, weight=0)
+        self.minimal_preview_frame.grid_remove()
+        self.minimal_preview_frame.master.columnconfigure(1, weight=0)
 
         if isinstance(folders, str):
             folder_list = [Path(f) for f in folders.split() if f]
@@ -1283,8 +1266,7 @@ class MainWindow(ThemeMixin):
         ]
         self.measure_index = 0
         self._set_follow_current(True)
-        self.minimal_results.grid()
-        self.minimal_results.master.columnconfigure(1, weight=2)
+        self.minimal_preview_frame.grid()
         self._select_input(0)
         self._pipeline_running = True
         self._set_pause_state("running")
@@ -1648,9 +1630,14 @@ class MainWindow(ThemeMixin):
             return
 
         if self.ui_mode_var.get() == "minimal":
-            width = max(1, self.minimal_preview.winfo_width() - 8)
-            height = max(1, self.minimal_preview.winfo_height() - 8)
-            self.image_tk = np_to_tk(resize_preview_to_fit(self.preview_image, width, height))
+            height = self.minimal_preview.winfo_height()
+            image_height, image_width = self.preview_image.shape[:2]
+            panel_width = self.minimal_preview_frame.master.winfo_width()
+            # Give the list all remaining space, including on narrow windows.
+            width = max(1, min(round(height * image_width / image_height), panel_width * 2 // 5))
+            self.minimal_preview_frame.configure(width=width)
+            fitted = resize_preview_to_fit(self.preview_image, width, height, upscale=True)
+            self.image_tk = np_to_tk(fitted)
             self.minimal_preview.configure(image=self.image_tk, text="")
             return
 
@@ -1672,6 +1659,7 @@ class MainWindow(ThemeMixin):
         self.preview_image = None
         self.image_tk = None
         self.minimal_preview.configure(image="", text="No preview yet")
+        self.minimal_preview_frame.configure(width=1)
         self.image_label.config(
             image="",
             text="A preview will appear here while the pipeline is running.",
