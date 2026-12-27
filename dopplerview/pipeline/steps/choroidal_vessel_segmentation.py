@@ -1,5 +1,5 @@
 from dopplerview.processing.spatial.geometry import disk_mask
-from skimage.filters import frangi
+from dopplerview.segmentation.vessels import frangi_mask
 from dopplerview.pipeline.steps.vessel_segmentation import VesselSegmentationStep
 
 
@@ -14,13 +14,7 @@ class ChoroidalVesselSegmentationStep(VesselSegmentationStep):
         return d
 
     def frangi_segmentation(self, ctx):
-        # Placeholder for traditional Frangi filter-based segmentation
-
-        image = ctx.require("M0_ff_image")
-        vesselness = frangi(image)
-        mask = ~vesselness.astype(bool)
-
-        return mask
+        return frangi_mask(ctx.require("M0_ff_image"))
     
     def clean_vessel_mask(self, raw_mask, ctx):
         params = ctx.dopplerview_config["Mask"]

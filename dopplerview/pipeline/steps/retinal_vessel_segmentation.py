@@ -1,5 +1,5 @@
 from dopplerview.segmentation.vessels import clean_vessel_mask
-from skimage.filters import frangi
+from dopplerview.segmentation.vessels import frangi_mask
 from dopplerview.pipeline.steps.vessel_segmentation import VesselSegmentationStep
 
 
@@ -18,13 +18,7 @@ class RetinalVesselSegmentationStep(VesselSegmentationStep):
         return d
 
     def frangi_segmentation(self, ctx):
-        # Placeholder for traditional Frangi filter-based segmentation
-
-        image = ctx.require("M0_ff_image")
-        vesselness = frangi(image)
-        mask = ~vesselness.astype(bool)
-
-        return mask
+        return frangi_mask(ctx.require("M0_ff_image"))
 
     def deep_segmentation(self, ctx):
         model = ctx.get_current_model_for_task(self.name)

@@ -1,4 +1,5 @@
 import numpy as np
+from skimage.filters import frangi
 from skimage.morphology import closing
 from skimage.morphology import skeletonize
 from skimage.morphology import disk
@@ -10,6 +11,10 @@ from scipy.ndimage import binary_dilation
 from scipy.ndimage import convolve
 from dopplerview.processing.spatial.geometry import disk_mask
 from dopplerview.processing.spatial.components import bwareafilt_largest
+
+
+def frangi_mask(image):
+    return ~frangi(image).astype(bool)
 
 
 def get_labeled_vessels(mask, mask_optic_disc=True, x_center=None, y_center=None, r1=0.1, r2=0.35):
