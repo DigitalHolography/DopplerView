@@ -22,8 +22,9 @@ from dopplerview.utils.parallelization_utils import compute_n_jobs
 from dopplerview.utils.runtime_metrics import available_cpu_count
 
 from dopplerview.ui.image_utils import np_to_tk, resize_preview_to_fit
-from dopplerview.ui.theme import ThemeMixin
+from dopplerview.ui.theme import PALETTES, ThemeMixin
 from dopplerview.ui.worker import pipeline_process_worker
+from dopplerview.ui.input_progress import InputProgress
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class MainWindow(ThemeMixin):
         self.output_manager = OutputManager(h5_schema_path, output_config_path, output_enabled=False)
         self.pipeline_definition = PipelineDefinition.default()
         self.input_list = []
+        self.input_progress = []
         self.execution_profile = ExecutionProfile.DEFAULT
 
         models_config = user_config.ensure_config_file("models.yaml")
@@ -88,7 +90,11 @@ class MainWindow(ThemeMixin):
         self._ui_log_handler: logging.Handler | None = None
         self.pipeline_worker = None
         self.pipeline_commands = None
-        self._validated_steps: set[str] = set()
+        self._pipeline_running = False
+        self._stop_timer = None
+        self._pause_state = None
+        self.selected_input = None
+        self._follow_current = True
         self.output_worker = None
         self.mp_context = multiprocessing.get_context("spawn")
         self.selected_models: dict[str, str] = {}
@@ -253,9 +259,7 @@ class MainWindow(ThemeMixin):
             exportselection=False,
         )
         self.minimal_input_listbox.grid(row=0, column=0, sticky="nsew")
-        self.minimal_input_listbox.bind("<Button-1>", lambda e: "break")
-        self.minimal_input_listbox.bind("<B1-Motion>", lambda e: "break")
-        self.minimal_input_listbox.bind("<Key>", lambda e: "break")
+        self.minimal_input_listbox.bind("<<ListboxSelect>>", self._on_input_selected)
 
         minimal_scrollbar = ttk.Scrollbar(
             list_container, orient="vertical", command=self.minimal_input_listbox.yview
@@ -263,14 +267,31 @@ class MainWindow(ThemeMixin):
         minimal_scrollbar.grid(row=0, column=1, sticky="ns")
         self.minimal_input_listbox.config(yscrollcommand=minimal_scrollbar.set)
 
+        # Keep the image's requested size independent of the grid allocation.
+        self.minimal_preview_frame = ttk.Frame(drop_frame)
+        self.minimal_preview_frame.grid(row=0, column=1, rowspan=3, sticky="nsew", padx=(8, 0))
+        self.minimal_preview = ttk.Label(
+            self.minimal_preview_frame, anchor="center", text="No preview yet", padding=0
+        )
+        self.minimal_preview.place(relwidth=1, relheight=1)
+        self.minimal_preview.bind("<Configure>", self._schedule_preview_resize)
+        drop_frame.bind("<Configure>", self._schedule_preview_resize)
+        self.minimal_preview_frame.grid_remove()
+
+        controls = ttk.Frame(container)
+        controls.grid(row=3, column=0, pady=(0, 14))
         self.btn_run_minimal = ttk.Button(
-            container,
+            controls,
             text="Run full pipeline",
             command=self.run_pipelines_with_steps,
             state="disabled",
             style="Accent.TButton",
         )
-        self.btn_run_minimal.grid(row=3, column=0, pady=(0, 14))
+        self.btn_run_minimal.grid(row=0, column=0, padx=(0, 8))
+        self.btn_pause_minimal = self._pause_button(controls)
+        self.btn_pause_minimal.grid(row=0, column=1)
+        self.btn_follow_minimal = self._follow_button(controls)
+        self.btn_follow_minimal.grid(row=0, column=2, padx=(8, 0))
 
         progress_frame = ttk.Frame(container)
         progress_frame.grid(row=4, column=0, sticky="ew")
@@ -327,12 +348,8 @@ class MainWindow(ThemeMixin):
             style="Accent.TButton",
         )
         self.btn_run.grid(row=0, column=3, padx=(0, 8))
-        ttk.Button(
-            self.buttons_frame,
-            text="Logs",
-            command=self.show_logs,
-            style="Toolbar.TButton",
-        ).grid(row=0, column=4)
+        self.btn_pause = self._pause_button(self.buttons_frame)
+        self.btn_pause.grid(row=0, column=4, padx=(0, 8))
         self.status_label = ttk.Label(
             self.buttons_frame,
             textvariable=self.status_var,
@@ -364,6 +381,8 @@ class MainWindow(ThemeMixin):
 
         self.input_panel.columnconfigure(0, weight=1)
         self.input_panel.rowconfigure(0, weight=1)
+        self.btn_follow = self._follow_button(self.input_panel)
+        self.btn_follow.grid(row=1, column=0, sticky="e", pady=(6, 0))
         list_container = ttk.Frame(self.input_panel)
         list_container.grid(row=0, column=0, sticky="nsew")
         list_container.columnconfigure(0, weight=1)
@@ -376,9 +395,7 @@ class MainWindow(ThemeMixin):
             exportselection=False,
         )
         self.input_listbox.grid(row=0, column=0, sticky="nsew")
-        self.input_listbox.bind("<Button-1>", lambda e: "break")
-        self.input_listbox.bind("<B1-Motion>", lambda e: "break")
-        self.input_listbox.bind("<Key>", lambda e: "break")
+        self.input_listbox.bind("<<ListboxSelect>>", self._on_input_selected)
 
         scrollbar = ttk.Scrollbar(list_container, orient="vertical", command=self.input_listbox.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
@@ -500,6 +517,7 @@ class MainWindow(ThemeMixin):
             return
         mode = "advanced" if index == 1 else "minimal"
         self.ui_mode_var.set(mode)
+        self._schedule_preview_resize()
         if mode == "advanced" and self.root.winfo_width() < 1000:
             self.root.geometry("1060x720")
 
@@ -877,36 +895,71 @@ class MainWindow(ThemeMixin):
 
     def update_step_color(self, step, state):
         cb = self.step_checkboxes[step]
-        if state == "done" or state == "cached":
+        if state in ("succeeded", "cached"):
             style = "Done.Step.TCheckbutton"
         elif state == "running":
             style = "Running.Step.TCheckbutton"
-        elif state == "failed":
+        elif state in ("failed", "blocked"):
             style = "Failed.Step.TCheckbutton"
+        elif state == "not_executed" and self.input_progress:
+            style = "Pending.Step.TCheckbutton"
         else:
             style = "Step.TCheckbutton"
         cb.configure(style=style)
 
+    def _follow_button(self, parent):
+        return ttk.Button(parent, text="Follow current input", state="disabled",
+                          command=self.follow_current_input)
+
+    def _set_follow_current(self, enabled):
+        self._follow_current = enabled
+        can_follow = self._pipeline_running and not enabled and self._stop_timer is None
+        for button in (self.btn_follow, self.btn_follow_minimal):
+            button.configure(state="normal" if can_follow else "disabled")
+
+    def follow_current_input(self):
+        self._set_follow_current(True)
+        self._select_input(self.measure_index)
+
+    def _on_input_selected(self, event):
+        selection = event.widget.curselection()
+        if selection:
+            self._set_follow_current(False)
+            self._select_input(selection[0])
+
+    def _select_input(self, index):
+        self.selected_input = index
+        for box in (self.input_listbox, self.minimal_input_listbox):
+            box.selection_clear(0, tk.END)
+            box.selection_set(index)
+            box.activate(index)
+            box.selection_anchor(index)
+            box.see(index)
+
+        self.update_step_display()
+        if index < len(self.input_progress):
+            preview = self.input_progress[index].preview
+            if preview is None:
+                self.cleanup_image()
+            else:
+                self.display_image(preview)
+
     def _invalidate_step_colors(self, step):
         affected = {step, *self.pipeline_definition.get_downstream_steps(step)}
-        self._validated_steps.difference_update(affected)
-        self.update_step_display()
+        for name in affected:
+            self.update_step_color(name, "idle")
 
     def update_step_display(self):
+        results = {}
+        if self.selected_input is not None and self.selected_input < len(self.input_progress):
+            results = self.input_progress[self.selected_input].steps
+
         for step, cb in self.step_checkboxes.items():
-            is_checked = self.step_vars[step].get()
-            is_cached = step in self._validated_steps
-
-            # -------- label logic --------
-            if is_checked:
-                if is_cached:
-                    style = "Done.Step.TCheckbutton"
-                else:
-                    style = "Step.TCheckbutton"
+            status = results.get(step, {}).get("status", "not_executed")
+            if status == "not_executed" and not self.step_vars[step].get():
+                cb.configure(style="Inactive.Step.TCheckbutton")
             else:
-                style = "Inactive.Step.TCheckbutton"
-
-            cb.configure(style=style)
+                self.update_step_color(step, status)
 
     def load_input(self, folders):
         # self.input_folder.set(folders)
@@ -915,7 +968,10 @@ class MainWindow(ThemeMixin):
         self.progress_minimal["value"] = 0
         self.progress_batch["value"] = 0
         self.input_list.clear()
-        self._validated_steps.clear()
+        self.input_progress.clear()
+        self.selected_input = None
+        self.minimal_preview_frame.grid_remove()
+        self.minimal_preview_frame.master.columnconfigure(1, weight=0)
 
         if isinstance(folders, str):
             folder_list = [Path(f) for f in folders.split() if f]
@@ -952,13 +1008,33 @@ class MainWindow(ThemeMixin):
             with path.open("r") as handle:
                 for line in handle:
                     candidate = Path(line.strip())
-                    if candidate.is_dir() or (
-                        candidate.suffix.lower() == ".holo" and candidate.is_file()
-                    ):
+                    if candidate.is_dir():
+                        self.input_list.extend(read_folder.search_holo_files(candidate))
+                    elif candidate.suffix.lower() == ".holo" and candidate.is_file():
                         self.input_list.append(candidate)
             return
         if path.suffix.lower() == ".holo" and path.is_file():
             self.input_list.append(path)
+
+    def _color_input(self, index):
+        palette = PALETTES[self._theme_name]
+        status = self.input_progress[index].status
+        color = {
+            "pending": "muted",
+            "running": "running",
+            "paused": "paused",
+            "success": "success",
+            "partial": "error",
+            "failed": "error",
+            "stopped": "stopped",
+        }[status]
+        for box in (self.input_listbox, self.minimal_input_listbox):
+            box.itemconfigure(index, foreground=palette[color], selectforeground=palette[color],
+                              selectbackground=palette["input_selection"])
+
+    def refresh_input_colors(self):
+        for index in range(len(self.input_progress)):
+            self._color_input(index)
 
     def refresh_input_listbox(self):
         # Advanced UI list
@@ -975,6 +1051,7 @@ class MainWindow(ThemeMixin):
             for path in self.input_list:
                 self.minimal_input_listbox.insert(tk.END, str(path))
 
+        self.refresh_input_colors()
         input_list = list(self.input_list)
         if hasattr(self, "minimal_file_count_var"):
             count = len(input_list)
@@ -1093,7 +1170,41 @@ class MainWindow(ThemeMixin):
         if paths:
             self.load_input(paths)
 
+    def _pause_button(self, parent):
+        return ttk.Button(parent, text="Pause", command=self.toggle_pause,
+                          state="disabled", style="Toolbar.TButton")
+
+    def _set_pause_state(self, state):
+        self._pause_state = state
+        label = {"running": "Pause", "pausing": "Pausing…", "paused": "Resume"}
+        for button in (self.btn_pause, self.btn_pause_minimal):
+            button.config(text=label.get(state, "Pause"),
+                          state="normal" if state in ("running", "paused") else "disabled")
+
+    def toggle_pause(self):
+        if self._pause_state == "running":
+            self._set_pause_state("pausing")
+            self.status_var.set("Pausing…")
+            self.stop_request.set()
+        elif self._pause_state == "paused":
+            self.stop_request.clear()
+            self.pipeline_commands.put("resume")
+            self._set_pause_state("running")
+            self.status_var.set("Resuming…")
+
     def run_pipelines_with_steps(self):
+        if self._pipeline_running:
+            if self._stop_timer is None:
+                self.status_var.set("Stopping pipeline…")
+                for button in (self.btn_run, self.btn_run_minimal):
+                    button.config(text="Stopping…", state="disabled")
+                if self._pause_state == "paused":
+                    self.pipeline_commands.put("stop")
+                self._set_pause_state(None)
+                self.stop_request.set()
+                self._stop_timer = self.root.after(3000, self._force_stop)
+                self._set_follow_current(False)
+            return
         steps = self.get_selected_steps()
         self.run_pipelines(steps=steps)
 
@@ -1172,8 +1283,19 @@ class MainWindow(ThemeMixin):
             messagebox.showerror("Invalid execution setting", str(error), parent=self.root)
             return
 
-        self.btn_run.config(state="disabled")
-        self.btn_run_minimal.config(state="disabled")
+        self.input_progress = [
+            InputProgress(path, steps={name: {"status": "not_executed"} for name in self.step_vars})
+            for path in run_spec["input_list"]
+        ]
+        self.measure_index = 0
+        self._set_follow_current(True)
+        self.refresh_input_colors()
+        self.minimal_preview_frame.grid()
+        self._select_input(0)
+        self._pipeline_running = True
+        self._set_pause_state("running")
+        for button in (self.btn_run, self.btn_run_minimal):
+            button.config(text="Stop pipeline", state="normal")
         self.progress["value"] = 0
         self.progress_batch["value"] = 0
         self.progress_minimal["value"] = 0
@@ -1181,20 +1303,57 @@ class MainWindow(ThemeMixin):
         logger.info("Starting pipeline for %d input(s)", len(self.input_list))
 
         if self.pipeline_worker is None or not self.pipeline_worker.is_alive():
+            self.stop_request = self.mp_context.Event()
             self.queue = self.mp_context.Queue()
             self.pipeline_commands = self.mp_context.Queue()
             self.pipeline_worker = self.mp_context.Process(
                 target=pipeline_process_worker,
-                args=(self.pipeline_commands, self.queue),
+                args=(self.pipeline_commands, self.queue, self.stop_request),
                 daemon=True,
             )
             self.pipeline_worker.start()
 
+        self.stop_request.clear()
         self.pipeline_commands.put(run_spec)
 
         self.root.after(100, self.check_queue)
 
+    def _force_stop(self):
+        # A terminated process can leave a partially written queue message.
+        self._pipeline_running = False
+        self.pipeline_worker.terminate()
+        self.queue = queue.Queue()
+        self.root.after(100, self._wait_for_stop)
+
+    def _wait_for_stop(self):
+        if self.pipeline_worker.is_alive():
+            self.pipeline_worker.kill()
+            self.root.after(100, self._wait_for_stop)
+            return
+        self.pipeline_worker.join()
+        self.pipeline_worker = None
+        self.pipeline_commands = None
+        self._finish_pipeline_ui()
+
     def _finish_pipeline_ui(self):
+        for index, record in enumerate(self.input_progress):
+            if record.status in ("running", "paused"):
+                record.interrupt("stopped" if self._stop_timer is not None else "failed")
+                self._color_input(index)
+        self._set_pause_state(None)
+        self._pipeline_running = False
+        self._set_follow_current(False)
+        if self._stop_timer is not None:
+            self.root.after_cancel(self._stop_timer)
+            self._stop_timer = None
+            self.status_var.set("Pipeline stopped")
+            logger.info("Pipeline stopped")
+            for bar in (self.progress, self.progress_batch, self.progress_minimal):
+                bar.stop()
+                bar["value"] = 0
+            self.update_step_display()
+        self.btn_run.config(text="Run pipeline")
+        self.btn_run_minimal.config(text="Run full pipeline")
         self.btn_run.config(state="enabled")
         self.btn_run_minimal.config(state="enabled")
         # The authoritative runtime cache lives in the persistent child
@@ -1297,44 +1456,58 @@ class MainWindow(ThemeMixin):
         logging.getLogger(name).log(levelno, "%s", message)
 
     def check_queue(self):
+        if not self._pipeline_running:
+            return
         max_events_per_tick = 50
 
         try:
             for _ in range(max_events_per_tick):
                 try:
                     event, data = self.queue.get_nowait()
+                    if event == "input_event":
+                        index, event, data = data
+                        record = self.input_progress[index]
+                        previous_status = record.status
+                        record.update(event, data)
+                        if record.status != previous_status:
+                            self._color_input(index)
+                        if index == self.selected_input:
+                            if event == "preview_image":
+                                self.display_image(record.preview)
+                            elif event.startswith("step_") or event in ("paused", "pipeline_done", "pipeline_failed"):
+                                self.update_step_display()
+                    if self._stop_timer is not None:
+                        if event == "paused":
+                            self.pipeline_commands.put("stop")
+                        if event in ("worker_done", "error"):
+                            self._finish_pipeline_ui()
+                            return
+                        continue
                 except queue.Empty:
                     break
 
                 if event == "log":
                     self._handle_pipeline_log(data)
 
-                elif event == "pipeline_start":
-                    self._validated_steps.clear()
+                elif event == "paused":
+                    self._set_pause_state("paused")
                     self.update_step_display()
-                    self.config_path.set(self.config_path.get())
+                    self.status_var.set("Paused")
+                    break
 
+                elif event == "pipeline_start":
                     i, total = data
+                    record = self.input_progress[i]
+                    if self._follow_current:
+                        self._select_input(i)
                     self.measure_index = i
 
                     try:
-                        measure_name = Path(self.input_list[i]).stem
+                        measure_name = Path(record.path).stem
                     except Exception:
                         measure_name = "unknown input"
-                    self.status_var.set(f"Processing {i + 1} / {total}: {measure_name}")
-
-                    self.input_listbox.selection_clear(0, tk.END)
-                    self.minimal_input_listbox.selection_clear(0, tk.END)
-
-                    if i < self.input_listbox.size():
-                        self.input_listbox.selection_set(i)
-                        self.input_listbox.activate(i)
-                        self.input_listbox.see(i)
-
-                    if i < self.minimal_input_listbox.size():
-                        self.minimal_input_listbox.selection_set(i)
-                        self.minimal_input_listbox.activate(i)
-                        self.minimal_input_listbox.see(i)
+                    if self._pause_state != "pausing":
+                        self.status_var.set(f"Processing {i + 1} / {total}: {measure_name}")
 
                     self.progress["value"] = 0
                     progress = (i / total) * 100 if total else 0
@@ -1346,36 +1519,14 @@ class MainWindow(ThemeMixin):
 
                 elif event == "step_start":
                     step_name, i, total = data
-                    self._validated_steps.discard(step_name)
                     step_ratio = i / total if total else 0
                     input_count = max(1, len(self.input_list))
                     measure_ratio = self.measure_index / input_count
                     self.progress["value"] = step_ratio * 100
                     self.progress_minimal["value"] = measure_ratio * 100 + step_ratio * 100 / input_count
-                    self.update_step_color(step_name, "running")
-
-                elif event in ("step_failed", "step_blocked"):
-                    name = data[0]
-                    self._validated_steps.discard(name)
-                    self.update_step_color(name, "failed" if event == "step_failed" else "idle")
-
-                elif event == "step_done":
-                    step_name, elapsed = data
-                    self._validated_steps.add(step_name)
-                    self.update_step_color(step_name, "done")
-
-                elif event == "preview_image":
-                    img = data[0]
-                    self.display_image(img)
-
-                elif event == "step_skipped":
-                    step_name = data[0]
-                    self._validated_steps.add(step_name)
-                    self.update_step_color(step_name, "cached")
 
                 elif event == "pipeline_done":
                     self.progress["value"] = 100
-                    self._finish_pipeline_ui()
 
                 elif event == "batch_done":
                     results = data[0] if data else []
@@ -1386,8 +1537,6 @@ class MainWindow(ThemeMixin):
                     failed_count = sum(r["status"] == "failed" for r in results)
                     self.status_var.set(f"Finished · {partial} partial · {failed_count} failed")
 
-                    self.btn_run.config(state="enabled")
-                    self.btn_run_minimal.config(state="enabled")
 
                     if failed_count or partial:
                         tk.messagebox.showwarning(
@@ -1419,10 +1568,15 @@ class MainWindow(ThemeMixin):
         except Exception:
             logger.exception("Error while processing pipeline UI queue")
 
+        if self._stop_timer is not None and not self.pipeline_worker.is_alive():
+            self.pipeline_worker.join()
+            self.pipeline_worker = None
+            self._finish_pipeline_ui()
+            return
         if self._handle_worker_exit_without_message():
             return
 
-        if self.pipeline_worker is not None:
+        if self._pipeline_running:
             self.root.after(100, self.check_queue)
 
     # -------------------
@@ -1503,6 +1657,18 @@ class MainWindow(ThemeMixin):
         if self.preview_image is None:
             return
 
+        if self.ui_mode_var.get() == "minimal":
+            height = self.minimal_preview.winfo_height()
+            image_height, image_width = self.preview_image.shape[:2]
+            panel_width = self.minimal_preview_frame.master.winfo_width()
+            # Give the list all remaining space, including on narrow windows.
+            width = max(1, min(round(height * image_width / image_height), panel_width * 2 // 5))
+            self.minimal_preview_frame.configure(width=width)
+            fitted = resize_preview_to_fit(self.preview_image, width, height, upscale=True)
+            self.image_tk = np_to_tk(fitted)
+            self.minimal_preview.configure(image=self.image_tk, text="")
+            return
+
         # The frame has 12 px of padding on each side.
         max_width = max(1, self.preview_frame.winfo_width() - 24)
         max_height = max(1, self.preview_frame.winfo_height() - 24)
@@ -1520,6 +1686,8 @@ class MainWindow(ThemeMixin):
             self._preview_resize_job = None
         self.preview_image = None
         self.image_tk = None
+        self.minimal_preview.configure(image="", text="No preview yet")
+        self.minimal_preview_frame.configure(width=1)
         self.image_label.config(
             image="",
             text="A preview will appear here while the pipeline is running.",

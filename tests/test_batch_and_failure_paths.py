@@ -5,6 +5,7 @@ from types import MethodType, SimpleNamespace
 import pytest
 
 from dopplerview.pipeline.pipeline import Pipeline
+from dopplerview.utils.cancellation import CancellationToken, OperationCancelled
 
 
 def test_cli_partial_and_failure_precedence(capsys):
@@ -24,6 +25,7 @@ def test_cli_partial_and_failure_precedence(capsys):
 
 class BatchContext:
     def __init__(self, inputs):
+        self.cancellation = CancellationToken()
         self.input_list = list(inputs)
         self.loaded = []
         self.current = None
@@ -166,3 +168,22 @@ def test_pipeline_preserves_execution_error_when_cleanup_also_fails():
 
     with pytest.raises(RuntimeError, match="step failed"):
         pipeline.run()
+
+
+def test_resume_retries_only_interrupted_input():
+    pipeline = make_batch_pipeline(["first", "second", "third"])
+    events = []
+
+    def run(targets, callback):
+        if pipeline.ctx.loaded == ["first", "second"]:
+            raise OperationCancelled()
+
+    pipeline.run = run
+    results = pipeline.run_batch(
+        callback=lambda event, *args: events.append(event),
+        wait_for_resume=lambda: True,
+    )
+    assert pipeline.ctx.loaded == ["first", "second", "second", "third"]
+    assert [result["input"] for result in results] == ["first", "second", "third"]
+    assert events.count("batch_done") == 1
+    assert "pipeline_failed" not in events

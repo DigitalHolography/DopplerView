@@ -10,10 +10,13 @@ class OperationCancelled(RuntimeError):
 class CancellationToken:
     def __init__(self):
         self._event = threading.Event()
+        self.stop_request = None
 
     @property
     def cancelled(self):
-        return self._event.is_set()
+        return self._event.is_set() or (
+            self.stop_request is not None and self.stop_request.is_set()
+        )
 
     def cancel(self):
         self._event.set()

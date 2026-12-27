@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 import logging
 from typing import Callable, Iterable
 
@@ -119,6 +119,8 @@ class SharedExecutor:
             for chunk in chunks
         ]
         ordered_results = [None] * len(items)
+        # Drain sibling chunks before an interrupted step can be retried.
+        wait(futures)
         for future in futures:
             for index, result in future.result():
                 ordered_results[index] = result
@@ -183,6 +185,8 @@ class SharedExecutor:
             )
             for indices in index_chunks
         ]
+        # Drain sibling chunks before an interrupted step can be retried.
+        wait(futures)
         for future in futures:
             future.result()
         return output

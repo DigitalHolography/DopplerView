@@ -13,22 +13,23 @@ def np_to_tk(img: np.ndarray):
     return ImageTk.PhotoImage(pil_img)
 
 
-def resize_preview_to_fit(img: np.ndarray, max_width: int, max_height: int) -> np.ndarray:
-    """Downscale an image to fit fully inside the available preview area."""
+def resize_preview_to_fit(img: np.ndarray, max_width: int, max_height: int, *, upscale=False) -> np.ndarray:
+    """Fit the full image inside the preview area, preserving its aspect ratio."""
     img = np.asarray(img)
     height, width = img.shape[:2]
     max_width = max(1, int(max_width))
     max_height = max(1, int(max_height))
 
-    scale = min(1.0, max_width / width, max_height / height)
-    if scale == 1.0:
+    scale = min(max_width / width, max_height / height)
+    if scale == 1.0 or (scale > 1 and not upscale):
         return img.astype(np.uint8, copy=False)
 
     new_size = (
         max(1, min(max_width, int(width * scale))),
         max(1, min(max_height, int(height * scale))),
     )
-    return cv2.resize(img, new_size, interpolation=cv2.INTER_AREA).astype(
+    interpolation = cv2.INTER_LINEAR if scale > 1 else cv2.INTER_AREA
+    return cv2.resize(img, new_size, interpolation=interpolation).astype(
         np.uint8,
         copy=False,
     )

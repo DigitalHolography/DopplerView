@@ -316,6 +316,8 @@ class DAGEngine:
 
         try:
             step.run(ctx)
+            if hasattr(ctx, "cancellation"):
+                ctx.cancellation.check()
             status = "success"
         finally:
             elapsed = time.perf_counter() - start
@@ -422,9 +424,12 @@ class DAGEngine:
         self._steps_to_run = None
 
         def execute(name, index):
+            if hasattr(ctx, "cancellation"):
+                ctx.cancellation.check()
             try:
                 return self._execute_step_in_run(ctx, name, index, len(steps_to_run), callback)
             except OperationCancelled:
+                ctx.discard_step(name, self.steps[name].produces)
                 raise
             except Exception as error:
                 logger.exception("[DAG] Step '%s' failed", name)

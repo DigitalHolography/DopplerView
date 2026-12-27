@@ -210,7 +210,7 @@ class OutputManager:
         """Write the Holodoppler and DopplerView versions to the output H5 file."""
         with h5py.File(input_h5_path, "r") as input_h5:
             if "HD_version" not in input_h5:
-                self.logger.warning(f"HD_version not found in Holodoppler H5 file: {input_h5_path}")
+                logger.warning(f"HD_version not found in Holodoppler H5 file: {input_h5_path}")
                 hd_version = "unknown"
             else:
                 hd_version = input_h5["HD_version"][()]
