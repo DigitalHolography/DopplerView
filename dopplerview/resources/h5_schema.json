@@ -32,6 +32,8 @@
             "pre_arterial_pulse_filtered": "pre_arterial_pulse_filtered",
             "pre_arterial_pulse_cleaned": "pre_arterial_pulse_cleaned",
             "pre_arterial_beat_period": "beat_period",
+            "retained_frame_indices": "retained_frame_indices",
+            "beat_selection_status": "beat_selection_status",
             "systole_index_list": "systole_index_list"
         },
         "Choroid": {}

@@ -93,6 +93,41 @@ measure_id/
     └── png/                                 # Visualization of the rendering
 ```
 
+## Frequency bands and cardiac frame alignment
+
+DopplerView prefers `<id>_HD_output.h5`. It reads `sampling_freq` and
+`batch_stride` together from the embedded `HD_parameters` when available.
+The fallback order is `<id>_HD_parameters.json`, `parameters.json`, then
+`parameters_holodoppler.json` in the HD `json` directory. Missing timing,
+ambiguous legacy HDF5 candidates and empty cardiac phase windows produce
+explicit errors. An absent diastolic or systolic window leaves phase maps
+unavailable.
+
+Moment and band videos share the same nonempty `(frame, y, x)` shape. DopplerView
+uses the exact dataset names in `HD_parameters.band_roles.low` and `.high`.
+If either selected video was omitted at export, moment analysis can proceed
+without bands. Choroidal artery/vein segmentation still requires HF evidence.
+
+Legacy inputs may provide `LF_M0` and `HF_M0`. Otherwise the reader chooses
+the lowest and highest numeric `(start_Hz, end_Hz)` pairs from
+`band_<index>_<start>_<end>` videos. Unindexed `band_<start>_<end>` videos
+are used only when there are no indexed videos. Index order,
+projections and ratios do not determine the pair. Duplicate extreme ranges
+require explicit roles.
+
+M0, LF, HF and band-ratio correlation and systole-minus-diastole maps use
+the same retained frames. The default HDF5 schema adds two entries under
+`/waveform/Retina`. For an existing custom schema, copy the entries from
+[h5_schema.json](dopplerview/resources/h5_schema.json) to export them.
+
+* `retained_frame_indices` maps each cleaned sample to its zero-based HD video
+  frame. Use `retained_frame_indices[systole_index_list]` to locate systolic
+  events in the original sequence. Gaps represent removed frames.
+* `beat_selection_status` records `applied` or the reason all frames were kept
+  (`too_few_periods`, `no_complete_beats`, `all_beats_rejected` or
+  `would_remove_over_half`). Cleaning retains exactly half when that is the
+  selected fraction.
+
 ## Executable (InnoSetup + TKinter)
 
 * Download the .exe of the latest release, and let the installer do its things. Configurations files will be automatically loaded in C:\\Users\\*user_name*\\AppData\\Roaming\\DopplerView\\*release_version*

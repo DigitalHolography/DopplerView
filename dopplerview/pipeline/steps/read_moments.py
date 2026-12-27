@@ -1,13 +1,14 @@
 import h5py
-import numpy as np
 
 from dopplerview.pipeline.step import BaseStep
 from dopplerview.input_output.h5_file import read_bands
+
 
 class ReadMomentsStep(BaseStep):
     requires = {"input_file"}
     produces = {"moment0", "moment1", "moment2", "LF_M0", "HF_M0"}
     name = "read_moments"
+    fingerprint_schema_version = 3  # Invalidate old band-index selections and their descendants.
 
     def _relevant_config(self, ctx):
         return {}
@@ -21,7 +22,10 @@ class ReadMomentsStep(BaseStep):
             if name not in h5_file:
                 continue
             try:
-                return np.squeeze(np.asarray(h5_file[name][()]))
+                dataset = h5_file[name]
+                if dataset.ndim != 3 or not all(dataset.shape) or dataset.dtype.kind not in "iuf":
+                    raise ValueError(f"{name} must be a nonempty real 3-D (frame, y, x) video")
+                return dataset[()]
             except Exception as exc:
                 last_error = exc
         message = f"Cannot read {names} from '{h5_file.filename}'"
@@ -45,14 +49,15 @@ class ReadMomentsStep(BaseStep):
                 self.logger.info("    - Reading the M2 data")
                 M2 = self._read_required_moment(f, ["moment2", "M2"])
 
-                self.logger.info("    - Reading the LF_M0 and HF_M0 data")
-                bands = read_bands(f, generic_band_names=["LF_M0", "HF_M0"])
-                if len(bands) < 2:
-                    self.logger.info(f"Warning: {len(bands)} found in the HDF5 file. Expected at least 2 bands.")
-                else:
-                    self.logger.info(f"    - Using {bands[0][0]} as LF_M0 and {bands[1][0]} as HF_M0")
-                    LF_M0 = np.squeeze(np.asarray(bands[0][1]))
-                    HF_M0 = np.squeeze(np.asarray(bands[1][1]))
+                if M1.shape != M0.shape or M2.shape != M0.shape:
+                    raise ValueError(
+                        f"Moment videos must share (frame, y, x) shape, got "
+                        f"{M0.shape}, {M1.shape}, {M2.shape}."
+                    )
+                bands = read_bands(f, expected_shape=M0.shape)
+                if bands:
+                    (low_name, LF_M0), (high_name, HF_M0) = bands
+                    self.logger.info("Using %s as LF_M0 and %s as HF_M0", low_name, high_name)
 
         except Exception as e:
             self.logger.info(f"ID: {type(e).__name__}")
@@ -66,10 +71,8 @@ class ReadMomentsStep(BaseStep):
         ctx.set("moment0", M0)
         ctx.set("moment1", M1)
         ctx.set("moment2", M2)
-        
-        if LF_M0 is not None:
-            ctx.set("LF_M0", LF_M0)
-        if HF_M0 is not None:
-            ctx.set("HF_M0", HF_M0)
+        # Required context keys can carry None for moment-only exports.
+        ctx.set("LF_M0", LF_M0)
+        ctx.set("HF_M0", HF_M0)
 
         ctx.output_manager.output(self.name, "moment0", M0, "video")

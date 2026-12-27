@@ -1,5 +1,6 @@
 from pathlib import Path
 import hashlib
+import h5py
 from copy import deepcopy
 import os
 import threading
@@ -137,9 +138,23 @@ class Context:
             execution = self.dopplerview_config.setdefault("Execution", {})
             execution.update(self.execution_overrides)
     
-    def load_holodoppler_config(self, config_path):
-        self.holodoppler_config = self.load_config(config_path)
-        logger.info(f"[Pipeline] Using Holodoppler config file: {config_path}")
+    def load_holodoppler_config(self, config_path, *, input_file=None):
+        # Keep the sampling rate and stride together. A sidecar may be stale.
+        required = {"sampling_freq", "batch_stride"}
+        if input_file is not None:
+            with h5py.File(input_file, "r") as handle:
+                embedded = json_utils.remove_spaces_from_keys(h5_file.read_hd_parameters(handle))
+            if required.issubset(embedded):
+                self.holodoppler_config = embedded
+                logger.info("[Pipeline] Using embedded HD_parameters from %s", input_file)
+                return
+        if config_path is None:
+            raise FileNotFoundError(f"No HD timing parameters or recognized sidecar for {input_file}")
+        sidecar = self.load_config(config_path)
+        if not isinstance(sidecar, dict) or not required.issubset(sidecar):
+            raise ValueError(f"Missing sampling_freq or batch_stride in {config_path}")
+        self.holodoppler_config = sidecar
+        logger.info("[Pipeline] Using Holodoppler config file: %s", config_path)
 
     def _read_h5_into_cache(self):
         if self.DV_folder is None:
@@ -168,10 +183,11 @@ class Context:
 
     def load_input_folder(self, folder_path):
         measure_folder = self.ensure_directory(folder_path)
-        if measure_folder == self.measure_folder:
+        if measure_folder == self.measure_folder and self.holodoppler_config is not None:
             logger.info(f"[Pipeline] Input folder already loaded: {measure_folder}")
             return
         self.clear()  # Clear cache before loading new input
+        self.holodoppler_config = None  # A failed load must not reuse the previous timing.
         self.measure_folder = measure_folder
 
         self.output_manager.unset_DV_folder()  # Unset previous DV folder to avoid accidentally writing outputs to the wrong place if the new input doesn't have a DV folder
@@ -184,7 +200,9 @@ class Context:
         self.HD_folder = HolodopplerFolder(self.measure_folder)
         logger.info(f"[Pipeline] Loading Holodoppler folder: {self.HD_folder.directory}")
         self.set("input_file", self.HD_folder.input_file)
-        self.load_holodoppler_config(self.HD_folder.holodoppler_config)
+        self.load_holodoppler_config(
+            self.HD_folder.holodoppler_config, input_file=self.HD_folder.input_file
+        )
 
     def load_DV_folder(self):
         if not self.measure_folder:
