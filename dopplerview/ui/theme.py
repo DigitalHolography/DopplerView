@@ -18,6 +18,10 @@ PALETTES = {
         "muted": "#a5a5a5",
         "accent": "#60cdff",
         "select": "#3a6ea5",
+        "input_selection": "#173453",
+        "paused": "#d4aaff",
+        "running": "#ffa52f",
+        "stopped": "#ffac79",
         "disabled": "#777777",
         "border": "#3a3a3a",
         "success": "#6ccb5f",
@@ -32,6 +36,10 @@ PALETTES = {
         "muted": "#6b7280",
         "accent": "#0067c0",
         "select": "#cde8ff",
+        "input_selection": "#d6ebff",
+        "paused": "#7731aa",
+        "running": "#a85c00",
+        "stopped": "#a34800",
         "disabled": "#9a9a9a",
         "border": "#d6d6d6",
         "success": "#107c10",
@@ -106,7 +114,8 @@ class ThemeMixin:
         step_color = "black" if theme == "light" else "white"
         style.configure("Step.TCheckbutton", foreground=step_color, padding=(4, 2))
         style.configure("Failed.Step.TCheckbutton", foreground=self._error_color, padding=(4, 2))
-        style.configure("Running.Step.TCheckbutton", foreground="orange", padding=(4, 2))
+        style.configure("Running.Step.TCheckbutton", foreground=palette["running"], padding=(4, 2))
+        style.configure("Pending.Step.TCheckbutton", foreground=self._muted_fg, padding=(4, 2))
         style.configure("Done.Step.TCheckbutton", foreground=self._success_color, padding=(4, 2))
         style.configure("Inactive.Step.TCheckbutton", foreground=step_color, padding=(4, 2))
 
@@ -132,6 +141,8 @@ class ThemeMixin:
     def set_theme(self, theme: str) -> None:
         self._apply_theme(theme)
         self._style_existing_widgets()
+        if hasattr(self, "refresh_input_colors"):
+            self.refresh_input_colors()
         if hasattr(self, "update_step_display"):
             self.update_step_display()
 

@@ -22,7 +22,7 @@ from dopplerview.utils.parallelization_utils import compute_n_jobs
 from dopplerview.utils.runtime_metrics import available_cpu_count
 
 from dopplerview.ui.image_utils import np_to_tk, resize_preview_to_fit
-from dopplerview.ui.theme import ThemeMixin
+from dopplerview.ui.theme import PALETTES, ThemeMixin
 from dopplerview.ui.worker import pipeline_process_worker
 from dopplerview.ui.input_progress import InputProgress
 
@@ -899,8 +899,10 @@ class MainWindow(ThemeMixin):
             style = "Done.Step.TCheckbutton"
         elif state == "running":
             style = "Running.Step.TCheckbutton"
-        elif state == "failed":
+        elif state in ("failed", "blocked"):
             style = "Failed.Step.TCheckbutton"
+        elif state == "not_executed" and self.input_progress:
+            style = "Pending.Step.TCheckbutton"
         else:
             style = "Step.TCheckbutton"
         cb.configure(style=style)
@@ -1014,6 +1016,26 @@ class MainWindow(ThemeMixin):
         if path.suffix.lower() == ".holo" and path.is_file():
             self.input_list.append(path)
 
+    def _color_input(self, index):
+        palette = PALETTES[self._theme_name]
+        status = self.input_progress[index].status
+        color = {
+            "pending": "muted",
+            "running": "running",
+            "paused": "paused",
+            "success": "success",
+            "partial": "error",
+            "failed": "error",
+            "stopped": "stopped",
+        }[status]
+        for box in (self.input_listbox, self.minimal_input_listbox):
+            box.itemconfigure(index, foreground=palette[color], selectforeground=palette[color],
+                              selectbackground=palette["input_selection"])
+
+    def refresh_input_colors(self):
+        for index in range(len(self.input_progress)):
+            self._color_input(index)
+
     def refresh_input_listbox(self):
         # Advanced UI list
         if hasattr(self, "input_listbox"):
@@ -1029,6 +1051,7 @@ class MainWindow(ThemeMixin):
             for path in self.input_list:
                 self.minimal_input_listbox.insert(tk.END, str(path))
 
+        self.refresh_input_colors()
         input_list = list(self.input_list)
         if hasattr(self, "minimal_file_count_var"):
             count = len(input_list)
@@ -1266,6 +1289,7 @@ class MainWindow(ThemeMixin):
         ]
         self.measure_index = 0
         self._set_follow_current(True)
+        self.refresh_input_colors()
         self.minimal_preview_frame.grid()
         self._select_input(0)
         self._pipeline_running = True
@@ -1312,9 +1336,10 @@ class MainWindow(ThemeMixin):
         self._finish_pipeline_ui()
 
     def _finish_pipeline_ui(self):
-        for record in self.input_progress:
+        for index, record in enumerate(self.input_progress):
             if record.status in ("running", "paused"):
                 record.interrupt("stopped" if self._stop_timer is not None else "failed")
+                self._color_input(index)
         self._set_pause_state(None)
         self._pipeline_running = False
         self._set_follow_current(False)
@@ -1442,7 +1467,10 @@ class MainWindow(ThemeMixin):
                     if event == "input_event":
                         index, event, data = data
                         record = self.input_progress[index]
+                        previous_status = record.status
                         record.update(event, data)
+                        if record.status != previous_status:
+                            self._color_input(index)
                         if index == self.selected_input:
                             if event == "preview_image":
                                 self.display_image(record.preview)
