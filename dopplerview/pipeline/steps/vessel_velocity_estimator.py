@@ -3,7 +3,7 @@ import numpy as np
 from skimage.morphology import disk, dilation
 from skimage.restoration import inpaint
 from dopplerview.pipeline.step import BaseStep
-from dopplerview.segmentation.process_masks import elliptical_mask
+from dopplerview.processing.spatial.geometry import elliptical_mask
 from functools import partial
 
 class VesselVelocityEstimatorStep(BaseStep):

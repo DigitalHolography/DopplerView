@@ -1,7 +1,7 @@
 import cv2
 
 from dopplerview.pipeline.step import BaseStep
-from dopplerview.segmentation import process_masks
+from dopplerview.processing.spatial import geometry
 
 import numpy as np
 
@@ -113,7 +113,7 @@ class OpticDiscSegmentationStep(BaseStep):
         if optic_disc_detection_method == "deep":
             try: 
                 optic_disc_mask = self.deep_segmentation(ctx)
-                x_min, y_min, x_max, y_max = process_masks.mask_to_bbox(optic_disc_mask)
+                x_min, y_min, x_max, y_max = geometry.mask_to_bbox(optic_disc_mask)
                 center = ((x_min + x_max) // 2, (y_min + y_max) // 2)
                 width = x_max - x_min
                 height = y_max - y_min
@@ -121,18 +121,18 @@ class OpticDiscSegmentationStep(BaseStep):
                 self.logger.error(f"    - Error occurred during deep optic disc segmentation: {e}. Falling back to mask generation from detected center and diameter.")
                 try:
                     center, width, height = self.deep_detection(ctx)
-                    optic_disc_mask = process_masks.bbox_to_mask(center, width, height, M0_shape)
+                    optic_disc_mask = geometry.bbox_to_mask(center, width, height, M0_shape)
                 except Exception as e:
                     self.logger.error(f"    - Error occurred during deep optic disc detection: {e}.")
                     center, width, height, optic_disc_mask = None, None, None, np.zeros(M0_shape, dtype=bool)
 
         if optic_disc_detection_method == "moment1":
             center, width, height = self.moment1_detection(ctx)
-            optic_disc_mask = process_masks.bbox_to_mask(center, width, height, M0_shape)
+            optic_disc_mask = geometry.bbox_to_mask(center, width, height, M0_shape)
         
         if optic_disc_detection_method not in ["deep", "moment1"]:
             center, width, height = self.return_image_center(ctx)  # Fallback to image center if no model is used
-            optic_disc_mask = process_masks.bbox_to_mask(center, width, height, M0_shape)
+            optic_disc_mask = geometry.bbox_to_mask(center, width, height, M0_shape)
 
         ctx.output_manager.output(self.name, "optic_disc_mask", optic_disc_mask, "mask")
 

@@ -1524,25 +1524,8 @@ class MainWindow(ThemeMixin):
             image="",
             text="A preview will appear here while the pipeline is running.",
         )
-
-    def overlay(self, image, artery_mask, vein_mask):
-        img = image.copy()
-
-        if img.ndim == 2:
-            img = cv2.cvtColor(img, cv2.COLOR_GRAY2RGB)
-
-        if artery_mask is not None:
-            if vein_mask is not None:
-                img[artery_mask > 0] = [255, 0, 0]
-            else:
-                img[artery_mask > 0] = [255, 250, 250]
-
-        if vein_mask is not None:
-            img[vein_mask > 0] = [0, 0, 255]
-
-        return img
     
-    # -------------------
+    # ------------------
     # Help
     # -------------------
 

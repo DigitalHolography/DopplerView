@@ -1,13 +1,14 @@
 import numpy as np
 import pytest
 
-from dopplerview.segmentation import signal_processing
+from dopplerview.processing.temporal import outliers
+from dopplerview.processing.temporal import interpolation
 
 
 def test_remove_outliers_masks_complete_frames_on_time_axis():
     video = np.arange(24, dtype=float).reshape(3, 2, 4)
 
-    cleaned = signal_processing.remove_outliers(
+    cleaned = outliers.remove_outliers(
         video,
         np.array([False, True, False]),
     )
@@ -20,7 +21,7 @@ def test_remove_outliers_masks_complete_frames_on_time_axis():
 def test_remove_outliers_promotes_integer_video_for_nan_frames():
     video = np.arange(12).reshape(3, 2, 2)
 
-    cleaned = signal_processing.remove_outliers(video, [False, True, False])
+    cleaned = outliers.remove_outliers(video, [False, True, False])
 
     assert np.issubdtype(cleaned.dtype, np.floating)
     assert np.isnan(cleaned[1]).all()
@@ -32,13 +33,13 @@ def test_remove_outliers_promotes_integer_video_for_nan_frames():
 )
 def test_remove_outliers_rejects_invalid_temporal_mask(mask):
     with pytest.raises(ValueError, match="one value per frame"):
-        signal_processing.remove_outliers(np.zeros((3, 2, 2)), mask)
+        outliers.remove_outliers(np.zeros((3, 2, 2)), mask)
 
 
 def test_interpolate_outlier_frames_uses_temporal_neighbors():
     video = np.array([0, 10, 20], dtype=float)[:, None, None]
 
-    interpolated = signal_processing.interpolate_outlier_frames(
+    interpolated = interpolation.interpolate_outlier_frames(
         video,
         np.array([False, True, False]),
     )
@@ -49,7 +50,7 @@ def test_interpolate_outlier_frames_uses_temporal_neighbors():
 
 def test_interpolate_outlier_frames_rejects_all_outlier_frames():
     with pytest.raises(ValueError, match="at least one non-outlier frame"):
-        signal_processing.interpolate_outlier_frames(
+        interpolation.interpolate_outlier_frames(
             np.zeros((3, 2, 2)),
             np.ones(3, dtype=bool),
         )
@@ -57,7 +58,7 @@ def test_interpolate_outlier_frames_rejects_all_outlier_frames():
 
 def test_interpolate_outlier_frames_rejects_invalid_temporal_mask():
     with pytest.raises(ValueError, match="one value per frame"):
-        signal_processing.interpolate_outlier_frames(
+        interpolation.interpolate_outlier_frames(
             np.zeros((3, 2, 2)),
             np.zeros(2, dtype=bool),
         )
