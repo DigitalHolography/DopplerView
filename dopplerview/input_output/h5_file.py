@@ -63,24 +63,31 @@ def _band_bounds(name):
     return low, high
 
 
+def read_hd_parameters(h5):
+    """Read the selected recording's embedded settings without loading videos."""
+    if "HD_parameters" not in h5:
+        return {}
+    try:
+        parameters = json.loads(h5["HD_parameters"][()])
+    except (ValueError, TypeError) as exc:
+        raise ValueError("HD_parameters must contain a JSON object.") from exc
+    if not isinstance(parameters, dict):
+        raise ValueError("HD_parameters must contain a JSON object.")
+    return parameters
+
+
 def _band_paths(h5, generic_band_names):
-    if "HD_parameters" in h5:
-        try:
-            parameters = json.loads(h5["HD_parameters"][()])
-        except (ValueError, TypeError) as exc:
-            raise ValueError("HD_parameters must contain a JSON object.") from exc
-        if not isinstance(parameters, dict):
-            raise ValueError("HD_parameters must contain a JSON object.")
-        if "band_roles" in parameters:
-            roles = parameters["band_roles"]
-            if not isinstance(roles, dict) or not all(
-                isinstance(roles.get(key), str) for key in ("low", "high")
-            ):
-                raise ValueError("HD_parameters.band_roles must name both low and high datasets.")
-            low, high = roles["low"], roles["high"]
-            if _band_bounds(low) >= _band_bounds(high):
-                raise ValueError("HD_parameters.band_roles must specify distinct, ordered ranges.")
-            return low, high
+    parameters = read_hd_parameters(h5)
+    if "band_roles" in parameters:
+        roles = parameters["band_roles"]
+        if not isinstance(roles, dict) or not all(
+            isinstance(roles.get(key), str) for key in ("low", "high")
+        ):
+            raise ValueError("HD_parameters.band_roles must name both low and high datasets.")
+        low, high = roles["low"], roles["high"]
+        if _band_bounds(low) >= _band_bounds(high):
+            raise ValueError("HD_parameters.band_roles must specify distinct, ordered ranges.")
+        return low, high
 
     if any(name in h5 for name in generic_band_names):
         # Never combine one generic band with a guessed frequency range.

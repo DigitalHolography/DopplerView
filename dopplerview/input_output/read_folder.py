@@ -3,7 +3,6 @@ Read a holodoppler folder
 """
 
 import os
-import glob
 import shutil
 from pathlib import Path
 import dopplerview.input_output.user_config as user_config
@@ -28,18 +27,13 @@ class HolodopplerFolder:
 
     def get_HD_config(self):
         config_directory = self.directory / "json"
-        config_name = "parameters.json"
-        json_files = [f for f in os.listdir(config_directory) if f.endswith(".json")]
-        if len(json_files) == 0:
-            raise FileNotFoundError(f"No JSON configuration file found in {self.directory}")
-        json_path = config_directory / config_name
-        if not json_path.exists():
-            config_name = "parameters_holodoppler.json"
-            json_path = config_directory / config_name
-            if not json_path.exists():
-                json_path = config_directory / json_files[0]
-        return json_path
-    
+        for name in (f"{self.measure_name}_HD_parameters.json", "parameters.json",
+                     "parameters_holodoppler.json"):
+            path = config_directory / name
+            if path.is_file():
+                return path
+        return None  # Current HD files may be self-contained.
+
     def get_input_folder(self):
         h5_folder = self.directory / "h5"
         if not os.path.exists(h5_folder):
@@ -49,17 +43,16 @@ class HolodopplerFolder:
         return h5_folder
     
     def find_input_file(self):
-        output_files = glob.glob(os.path.join(self.h5_folder, "*output.h5"))
-        raw_files = glob.glob(os.path.join(self.h5_folder, "*raw.h5"))
-        if output_files:
-            return Path(output_files[0])
-        if raw_files:
-            return Path(raw_files[0])
-        # If expected .h5 file is not found, take the first .h5 file found
-        input_files = [f for f in os.listdir(self.h5_folder) if f.endswith(".h5")]
-        if len(input_files) == 0:
-            raise FileNotFoundError(f"No HDF5 file found in {self.h5_folder}.")
-        return self.h5_folder / input_files[0]
+        expected = self.h5_folder / f"{self.measure_name}_HD_output.h5"
+        if expected.is_file():
+            return expected
+        for pattern in ("*output.h5", "*raw.h5", "*.h5"):
+            candidates = [p for p in self.h5_folder.glob(pattern) if p.is_file()]
+            if len(candidates) > 1:
+                raise ValueError(f"Ambiguous HD input files matching {pattern} in {self.h5_folder}")
+            if candidates:
+                return candidates[0]
+        raise FileNotFoundError(f"No HDF5 file found in {self.h5_folder}.")
 
     def read(self, parent_directory):
         self.get_HD_folder(parent_directory)

@@ -7,7 +7,7 @@ import numpy as np
 
 class PulseAnalysisStep(NestedStep):
     name = "pulse_analysis"
-    fingerprint_schema_version = 3  # Align all temporal maps to the accepted M0 frames.
+    fingerprint_schema_version = 4  # Discard cached phase maps using a frame-zero fallback.
 
     def __init__(self):
         self.substeps = [

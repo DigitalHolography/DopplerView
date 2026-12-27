@@ -105,6 +105,19 @@ def test_old_pulse_cache_is_invalidated(fake_context_factory):
     ctx = fake_context_factory({k: 1 for k in step.produces}, config={"Mask": {}})
     ctx.holodoppler_config = {}
     old_step = PulseAnalysisStep()
-    old_step.fingerprint_schema_version = 2
+    old_step.fingerprint_schema_version = 3
     ctx.metadata["step_hashes"][step.name] = old_step.fingerprint(ctx)
     assert DAGEngine([step])._should_run(step, ctx)
+
+
+def test_late_upstroke_with_no_diastole_does_not_substitute_frame_zero():
+    time = np.arange(100, dtype=float)
+    pulse = np.tanh((time - 84) / 2)
+    with pytest.raises(RuntimeError, match="no diastole frames"):
+        pulse_analysis.compute_diasys_image(time[:, None, None], pulse, 64.0)
+
+
+def test_empty_peak_selection_has_no_phase_map(monkeypatch):
+    monkeypatch.setattr(pulse_analysis, "find_systole_index", lambda *_: ([], [], []))
+    with pytest.raises(RuntimeError, match="without systole peaks"):
+        pulse_analysis.compute_diasys_image(np.ones((10, 2, 2)), np.ones(10), 64.0)

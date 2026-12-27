@@ -95,6 +95,14 @@ measure_id/
 
 ## Frequency bands and cardiac frame alignment
 
+DopplerView prefers `<id>_HD_output.h5`. It reads `sampling_freq` and
+`batch_stride` together from the embedded `HD_parameters` when available.
+The fallback order is `<id>_HD_parameters.json`, `parameters.json`, then
+`parameters_holodoppler.json` in the HD `json` directory. Missing timing,
+ambiguous legacy HDF5 candidates and empty cardiac phase windows produce
+explicit errors. An absent diastolic or systolic window leaves phase maps
+unavailable.
+
 Moment and band videos share the same nonempty `(frame, y, x)` shape. DopplerView
 uses the exact dataset names in `HD_parameters.band_roles.low` and `.high`.
 If either selected video was omitted at export, moment analysis can proceed

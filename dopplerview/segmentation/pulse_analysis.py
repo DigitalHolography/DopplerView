@@ -920,16 +920,7 @@ def compute_diasys(video, pulse_artery, sampling_frequency, pulse_vein=None):
 
     # --- Empty systole case ---
     if sys_index_list is None or len(sys_index_list) == 0:
-        logger.warning("Warning: sys_index_list is empty. Skipping systole/diastole.")
-
-        amin = np.argmin(video, axis=2)
-        amax = np.argmax(video, axis=2)
-
-        # approximate MATLAB behavior
-        M0_Systole_img = np.take_along_axis(video, amax[..., None], axis=0)[..., 0]
-        M0_Diastole_img = np.take_along_axis(video, amin[..., None], axis=0)[..., 0]
-
-        return M0_Systole_img, M0_Diastole_img, 
+        raise RuntimeError("Cannot compute phase maps without systole peaks.")
 
     numSys = len(sys_index_list)
     fpCycle = int(round(numFrames / numSys))
@@ -981,10 +972,9 @@ def compute_diasys(video, pulse_artery, sampling_frequency, pulse_vein=None):
 
     logger.info(f"    - Identified {len(sysindexes)} systole frames and {len(diasindexes)} diastole frames.")
 
-    if len(sysindexes) == 0:
-        sysindexes = [0]
-    if len(diasindexes) == 0:
-        diasindexes = [0]
+    if not sysindexes or not diasindexes:
+        missing = "systole" if not sysindexes else "diastole"
+        raise RuntimeError(f"Cannot compute phase maps: no {missing} frames in the retained video.")
 
     # --- Mean images ---
     M0_Systole_img, M0_Diastole_img = np.nanmean(video[sysindexes], axis=0), np.nanmean(video[diasindexes], axis=0)
