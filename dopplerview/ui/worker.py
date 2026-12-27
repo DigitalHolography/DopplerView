@@ -186,8 +186,18 @@ def pipeline_process_worker(command_queue, queue_out, stop_request=None):
             pipeline.ctx.clear_input_list()
             pipeline.load_input_list_from_list(input_list)
 
+            input_index = None
+
             def callback(event, *args):
-                queue_out.put((event, args))
+                nonlocal input_index
+                if event in ("batch_start", "batch_done"):
+                    queue_out.put((event, args))
+                    return
+                if event == "pipeline_start":
+                    input_index = args[0]
+                if event == "pipeline_done":
+                    args = (*args, pipeline.ctx.run_report)
+                queue_out.put(("input_event", (input_index, event, args)))
 
                 if event == "step_done" and args:
                     step_name = args[0]
@@ -197,10 +207,10 @@ def pipeline_process_worker(command_queue, queue_out, stop_request=None):
                         logging.exception("Preview failed for %s", step_name)
                         return
                     if preview is not None:
-                        queue_out.put(("preview_image", (preview,)))
+                        queue_out.put(("input_event", (input_index, "preview_image", (preview,))))
 
             def wait_for_resume():
-                queue_out.put(("paused", None))
+                queue_out.put(("input_event", (input_index, "paused", ())))
                 command = command_queue.get()
                 if command is None:
                     pipeline.close()

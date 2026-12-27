@@ -24,6 +24,7 @@ from dopplerview.utils.runtime_metrics import available_cpu_count
 from dopplerview.ui.image_utils import np_to_tk, resize_preview_to_fit
 from dopplerview.ui.theme import ThemeMixin
 from dopplerview.ui.worker import pipeline_process_worker
+from dopplerview.ui.input_progress import InputProgress
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ class MainWindow(ThemeMixin):
         self.output_manager = OutputManager(h5_schema_path, output_config_path, output_enabled=False)
         self.pipeline_definition = PipelineDefinition.default()
         self.input_list = []
+        self.input_progress = []
         self.execution_profile = ExecutionProfile.DEFAULT
 
         models_config = user_config.ensure_config_file("models.yaml")
@@ -918,6 +920,7 @@ class MainWindow(ThemeMixin):
         self.progress_minimal["value"] = 0
         self.progress_batch["value"] = 0
         self.input_list.clear()
+        self.input_progress.clear()
         self._validated_steps.clear()
 
         if isinstance(folders, str):
@@ -955,9 +958,9 @@ class MainWindow(ThemeMixin):
             with path.open("r") as handle:
                 for line in handle:
                     candidate = Path(line.strip())
-                    if candidate.is_dir() or (
-                        candidate.suffix.lower() == ".holo" and candidate.is_file()
-                    ):
+                    if candidate.is_dir():
+                        self.input_list.extend(read_folder.search_holo_files(candidate))
+                    elif candidate.suffix.lower() == ".holo" and candidate.is_file():
                         self.input_list.append(candidate)
             return
         if path.suffix.lower() == ".holo" and path.is_file():
@@ -1208,6 +1211,11 @@ class MainWindow(ThemeMixin):
             messagebox.showerror("Invalid execution setting", str(error), parent=self.root)
             return
 
+        self.input_progress = [
+            InputProgress(path, steps={name: {"status": "not_executed"} for name in self.step_vars})
+            for path in run_spec["input_list"]
+        ]
+        self.cleanup_image()
         self._pipeline_running = True
         self._set_pause_state("running")
         for button in (self.btn_run, self.btn_run_minimal):
@@ -1252,6 +1260,9 @@ class MainWindow(ThemeMixin):
         self._finish_pipeline_ui()
 
     def _finish_pipeline_ui(self):
+        for record in self.input_progress:
+            if record.status in ("running", "paused"):
+                record.interrupt("stopped" if self._stop_timer is not None else "failed")
         self._set_pause_state(None)
         self._pipeline_running = False
         if self._stop_timer is not None:
@@ -1376,6 +1387,9 @@ class MainWindow(ThemeMixin):
             for _ in range(max_events_per_tick):
                 try:
                     event, data = self.queue.get_nowait()
+                    if event == "input_event":
+                        index, event, data = data
+                        self.input_progress[index].update(event, data)
                     if self._stop_timer is not None:
                         if event == "paused":
                             self.pipeline_commands.put("stop")
@@ -1401,10 +1415,13 @@ class MainWindow(ThemeMixin):
                     self.config_path.set(self.config_path.get())
 
                     i, total = data
+                    record = self.input_progress[i]
+                    if record.preview is None:
+                        self.cleanup_image()
                     self.measure_index = i
 
                     try:
-                        measure_name = Path(self.input_list[i]).stem
+                        measure_name = Path(record.path).stem
                     except Exception:
                         measure_name = "unknown input"
                     if self._pause_state != "pausing":
