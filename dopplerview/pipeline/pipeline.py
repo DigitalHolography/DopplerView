@@ -19,7 +19,7 @@ from dopplerview.input_output.output_manager import OutputManager
 from dopplerview.utils import json_utils
 from dopplerview.utils.native_threads import configure_native_threads
 from dopplerview.utils.shared_executor import SharedExecutor
-from dopplerview.utils.cancellation import CancellationToken
+from dopplerview.utils.cancellation import CancellationToken, OperationCancelled
 from dopplerview.utils.runtime_metrics import (
     RuntimeMetrics,
     process_snapshot,
@@ -564,7 +564,7 @@ class Pipeline:
         #     self.ctx.output_manager.save_cache(self.ctx)
         return self.ctx
 
-    def run_batch(self, targets=None, callback=None):
+    def run_batch(self, targets=None, callback=None, wait_for_resume=None):
         batch_started = time.perf_counter()
         if callback:
             callback("batch_start", len(self.ctx.input_list))
@@ -579,8 +579,23 @@ class Pipeline:
                 callback("pipeline_start", i, total)
 
             try:
-                self.ctx.load_input_folder(input_path)
-                self.run(targets=targets, callback=callback)
+                while True:
+                    try:
+                        self.ctx.cancellation.reset()
+                        self.ctx.cancellation.check()
+                        self.ctx.load_input_folder(input_path)
+                        self.run(targets=targets, callback=callback)
+                        break
+                    except OperationCancelled:
+                        if wait_for_resume is None or not wait_for_resume():
+                            raise
+                        # Keep this input's cache and re-export completed steps
+                        # into a fresh output transaction.
+                        if callback:
+                            callback("pipeline_start", i, total)
+
+            except OperationCancelled:
+                raise
 
             except Exception:
                 error_text = traceback.format_exc()

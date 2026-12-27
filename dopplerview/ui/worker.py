@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dopplerview.input_output.output_manager import OutputManager
 from dopplerview.pipeline.pipeline import Pipeline
+from dopplerview.utils.cancellation import OperationCancelled
 
 from dopplerview.ui.image_utils import build_step_preview
 
@@ -111,7 +112,7 @@ def _configure_child_process_logging(queue_out):
     handler.setFormatter(logging.Formatter("%(message)s"))
     root_logger.addHandler(handler)
 
-def pipeline_process_worker(command_queue, queue_out):
+def pipeline_process_worker(command_queue, queue_out, stop_request=None):
     """
     Run GUI pipeline commands in a persistent child process.
 
@@ -159,6 +160,7 @@ def pipeline_process_worker(command_queue, queue_out):
             else:
                 pipeline.ctx.output_manager.disable_output()
 
+            pipeline.ctx.cancellation.stop_request = stop_request
             pipeline.set_execution_profile(execution_profile)
 
             pipeline.load_model_registry(models_config_path)
@@ -184,21 +186,41 @@ def pipeline_process_worker(command_queue, queue_out):
             pipeline.ctx.clear_input_list()
             pipeline.load_input_list_from_list(input_list)
 
+            input_index = None
+
             def callback(event, *args):
-                queue_out.put((event, args))
+                nonlocal input_index
+                if event in ("batch_start", "batch_done"):
+                    queue_out.put((event, args))
+                    return
+                if event == "pipeline_start":
+                    input_index = args[0]
+                if event == "pipeline_done":
+                    args = (*args, pipeline.ctx.run_report)
+                queue_out.put(("input_event", (input_index, event, args)))
 
                 if event == "step_done" and args:
                     step_name = args[0]
                     try:
-                        preview = build_step_preview(pipeline, step_name)
+                        preview = build_step_preview(pipeline)
                     except Exception:
                         logging.exception("Preview failed for %s", step_name)
                         return
                     if preview is not None:
-                        queue_out.put(("preview_image", (preview,)))
+                        queue_out.put(("input_event", (input_index, "preview_image", (preview,))))
 
-            pipeline.run_batch(targets=targets, callback=callback)
+            def wait_for_resume():
+                queue_out.put(("input_event", (input_index, "paused", ())))
+                command = command_queue.get()
+                if command is None:
+                    pipeline.close()
+                    return False
+                return command == "resume"
+
+            pipeline.run_batch(targets=targets, callback=callback, wait_for_resume=wait_for_resume)
             queue_out.put(("worker_done", None))
 
+        except OperationCancelled:
+            return
         except BaseException:
             queue_out.put(("error", traceback.format_exc()))

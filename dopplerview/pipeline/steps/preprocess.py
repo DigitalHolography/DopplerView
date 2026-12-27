@@ -1,6 +1,6 @@
 from dopplerview.pipeline.step import BaseStep
 
-from dopplerview.preprocessing import normalization
+from dopplerview.processing import normalization
 from dopplerview.utils import image_utils
 
 import numpy as np

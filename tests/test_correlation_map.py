@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from dopplerview.segmentation import signal_processing
+from dopplerview.processing.correlation import compute_correlation
 
 
 def test_compute_correlation_is_pixelwise_pearson_over_time():
@@ -16,7 +16,7 @@ def test_compute_correlation_is_pixelwise_pearson_over_time():
         axis=1,
     ).reshape(4, 2, 2)
 
-    correlation = signal_processing.compute_correlation(video, signal)
+    correlation = compute_correlation(video, signal)
 
     assert correlation.shape == (2, 2)
     assert correlation[0, 0] == pytest.approx(1.0)
@@ -29,7 +29,7 @@ def test_compute_correlation_uses_pairwise_finite_samples_per_pixel():
     signal = np.array([0.0, 1.0, 2.0, 3.0])
     video = np.array([0.0, np.nan, 2.0, 3.0])[:, None, None]
 
-    correlation = signal_processing.compute_correlation(video, signal)
+    correlation = compute_correlation(video, signal)
 
     assert correlation[0, 0] == pytest.approx(1.0)
 
@@ -39,7 +39,7 @@ def test_compute_correlation_matches_numpy_for_each_pixel():
     signal = rng.normal(size=50)
     video = rng.normal(size=(50, 3, 4))
 
-    correlation = signal_processing.compute_correlation(video, signal)
+    correlation = compute_correlation(video, signal)
 
     expected = np.empty((3, 4))
     for row in range(3):
@@ -61,4 +61,4 @@ def test_compute_correlation_matches_numpy_for_each_pixel():
 )
 def test_compute_correlation_rejects_invalid_shapes(video, signal, error):
     with pytest.raises(ValueError, match=error):
-        signal_processing.compute_correlation(video, signal)
+        compute_correlation(video, signal)

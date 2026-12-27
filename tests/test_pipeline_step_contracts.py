@@ -3,12 +3,10 @@ from types import SimpleNamespace
 import numpy as np
 
 from dopplerview.pipeline.steps.preprocess import PreprocessStep
-from dopplerview.pipeline.steps.pulse_analysis import (
-    ComputeTemporalCuesStep,
-    PreArteryMaskStep,
-    PulseAnalysisStep,
-)
-import dopplerview.pipeline.steps.pulse_analysis as pulse_step_module
+from dopplerview.pipeline.steps.pre_artery_mask import PreArteryMaskStep
+from dopplerview.pipeline.steps.temporal_cues import ComputeTemporalCuesStep
+from dopplerview.pipeline.steps.pulse_analysis import PulseAnalysisStep
+import dopplerview.pipeline.steps.temporal_cues as pulse_step_module
 
 
 class DummyOutputManager:
@@ -133,22 +131,22 @@ def test_temporal_cues_sets_conditional_outputs_on_short_recording(monkeypatch):
         }
     )
     monkeypatch.setattr(
-        pulse_step_module.signal_processing,
+        pulse_step_module.filtering,
         "get_filtered_pulse",
         lambda pulse, _sampling_frequency: np.asarray(pulse),
     )
     monkeypatch.setattr(
-        pulse_step_module.pulse_analysis,
+        pulse_step_module.templates,
         "compute_period",
         lambda *_args: 5,
     )
     monkeypatch.setattr(
-        pulse_step_module.signal_processing,
+        pulse_step_module.correlation,
         "compute_correlation",
         lambda input_video, _pulse: np.zeros(input_video.shape[1:]),
     )
     monkeypatch.setattr(
-        pulse_step_module.pulse_analysis,
+        pulse_step_module.temporal_cues,
         "compute_diasys_image",
         lambda *_args: (
             np.zeros((2, 2)),
