@@ -48,7 +48,7 @@ def test_no_aliases_and_config_switch(monkeypatch):
     _, veins, aliased = step.get_masks(ctx)
     assert veins.any() and not aliased.any()
     config = step._relevant_config(ctx)
-    ctx.dopplerview_config["Mask"].clear()
+    ctx.dopplerview_config["Mask"]["ChoroidalSegmentationMethod"] = "threshold"
     assert step._relevant_config(ctx) != config
     monkeypatch.setattr(step, "get_masks_threshold", lambda ctx: "legacy")
     assert step.get_masks(ctx) == "legacy"
