@@ -2,6 +2,7 @@
 
 ## 1.9.0
 * Add clustering-based choroidal artery/vein segmentation
+* Refactorization of the code
 
 ## 1.8.2
 * Continue running independent DAG steps after a failure
